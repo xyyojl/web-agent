@@ -17,6 +17,7 @@ through run_ablation.main_async().
 """
 
 import json
+import logging
 import os
 import secrets
 from unittest.mock import AsyncMock, patch
@@ -24,6 +25,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from eval.eval_core import CaseOutcome
+from agent.config import AgentConfig
 from agent.types import AgentResult, EvalCase, VerifyResult
 
 # run_ablation.py 在模块顶层调用 load_dotenv()，会从 .env 加载 WEBAGENT_MODEL
@@ -530,34 +532,36 @@ async def test_ablation_results_redact_sensitive_task_value(tmp_path):
         assert "[REDACTED:browser_type_input]" in text
 
 
-async def test_ablation_persistence_uses_registered_type_values_without_task_keyword(tmp_path):
-    """本地与 artifact 消融输出必须复用 CaseOutcome 的运行期脱敏集合。"""
-    secret = f"typed-{secrets.token_urlsafe(18)}"
+async def test_ablation_logs_and_persistence_use_registered_type_values(tmp_path, caplog):
+    """Ablation 日志与本地/artifact 输出都复用 T1 的运行期脱敏集合。"""
+    fixed_secret = "TEST_PASSWORD_DO_NOT_USE"
+    random_secret = f"typed-{secrets.token_urlsafe(18)}"
     artifact_dir = str(tmp_path / "ablation-registered-redaction")
     results_path = str(tmp_path / "ablation_results.json")
 
     async def _mock(case, _config):
         outcome = _make_outcome(case_id=case["id"], succeeded=False)
-        outcome.case["task"] = "更新账户资料后提交"
-        outcome.sensitive_values.add(secret)
+        outcome.case["task"] = f"更新账户资料 {fixed_secret} 与 {random_secret} 后提交"
+        outcome.sensitive_values.update({fixed_secret, random_secret})
         assert outcome.agent_result is not None
         outcome.agent_result["task"] = outcome.case["task"]
-        outcome.agent_result["output"] = f"agent_result.output echoed {secret}"
-        outcome.agent_result["fail_reason"] = f"fail_reason echoed {secret}"
+        outcome.agent_result["output"] = f"agent_result.output echoed {fixed_secret}"
+        outcome.agent_result["fail_reason"] = f"fail_reason echoed {fixed_secret}"
         assert outcome.verify_result is not None
-        outcome.verify_result["reason"] = f"verify_result.reason echoed {secret}"
-        outcome.crash_reason = f"crash_reason echoed {secret}"
+        outcome.verify_result["reason"] = f"verify_result.reason echoed {random_secret}"
+        outcome.crash_reason = f"crash_reason echoed {random_secret}"
         return outcome
 
-    with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, side_effect=_mock):
-        with patch("eval.run_ablation._RESULTS_PATH", results_path):
-            await run_ablation.main_async(
-                suite_arg="local",
-                case_arg="L01",
-                artifact_dir=artifact_dir,
-                run_count=1,
-                exclude_from_avg=[],
-            )
+    with caplog.at_level(logging.INFO, logger="eval.run_ablation"):
+        with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, side_effect=_mock):
+            with patch("eval.run_ablation._RESULTS_PATH", results_path):
+                await run_ablation.main_async(
+                    suite_arg="local",
+                    case_arg="L01",
+                    artifact_dir=artifact_dir,
+                    run_count=1,
+                    exclude_from_avg=[],
+                )
 
     persisted_paths = (
         results_path,
@@ -566,5 +570,24 @@ async def test_ablation_persistence_uses_registered_type_values_without_task_key
     )
     for path in persisted_paths:
         text = open(path, encoding="utf-8").read()
-        assert secret not in text
+        assert fixed_secret not in text
+        assert random_secret not in text
     assert "[REDACTED:browser_type_input]" in open(results_path, encoding="utf-8").read()
+    assert fixed_secret not in caplog.text
+    assert random_secret not in caplog.text
+    assert "[dom_only] case L01 完成: FAIL（任务：" in caplog.text
+    assert "[dom_only] case L01 失败原因: runner_crash:" in caplog.text
+
+
+async def test_ablation_keeps_ordinary_task_summary_in_logs(caplog):
+    """负向/兼容性验证：普通消融 case 保留可读任务摘要和成功状态。"""
+    outcome = _make_outcome(case_id="L01", succeeded=True)
+    with caplog.at_level(logging.INFO, logger="eval.run_ablation"):
+        with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, return_value=outcome):
+            await run_ablation._run_group(
+                [outcome.case], AgentConfig(), "dom_only", run_count=1,
+            )
+
+    assert "[dom_only] 开始运行 case L01" in caplog.text
+    assert "[dom_only] case L01 完成: PASS（任务：test task for L01）" in caplog.text
+    assert "[REDACTED:browser_type_input]" not in caplog.text

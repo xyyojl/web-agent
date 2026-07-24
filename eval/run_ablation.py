@@ -149,6 +149,18 @@ def _group_config(base_config: AgentConfig, vision: bool, trace_subdir: str) -> 
     )
 
 
+def _log_group_case_completion(label: str, outcome: CaseOutcome) -> None:
+    """记录消融 case 结果，复用 T1 的 outcome 脱敏边界。"""
+    case_id = outcome.case.get("id", "?")
+    status = "PASS" if outcome.succeeded else "FAIL"
+    safe_task, safe_reason = redact_outcome_failure_fields(outcome)
+    logger.info(
+        "[%s] case %s 完成: %s（任务：%s）", label, case_id, status, safe_task,
+    )
+    if not outcome.succeeded:
+        logger.warning("[%s] case %s 失败原因: %s", label, case_id, safe_reason)
+
+
 async def _run_group(
     cases: list, config: AgentConfig, label: str, run_count: int,
 ) -> list[list[CaseOutcome]]:
@@ -166,14 +178,13 @@ async def _run_group(
             case_id = case.get("id", "?")
             if run_count > 1:
                 logger.info(
-                    "[%s] 第 %d/%d 轮，运行 case %s: %s",
-                    label, run_idx + 1, run_count, case_id, case.get("task", ""),
+                    "[%s] 第 %d/%d 轮，开始运行 case %s",
+                    label, run_idx + 1, run_count, case_id,
                 )
             else:
-                logger.info("[%s] 运行 case %s: %s", label, case_id, case.get("task", ""))
+                logger.info("[%s] 开始运行 case %s", label, case_id)
             outcome = await run_one_case(case, config)
-            status = "PASS" if outcome.succeeded else "FAIL"
-            logger.info("[%s] case %s 完成: %s", label, case_id, status)
+            _log_group_case_completion(label, outcome)
             outcomes.append(outcome)
             is_last = idx == len(cases) - 1
             if config.case_delay > 0 and not is_last:
@@ -774,7 +785,7 @@ async def main_async(
             write_ablation_artifact(artifact_dir, result_payload, summary_md)
             print(f"ablation artifact 已生成: {os.path.abspath(artifact_dir)}")
         except ArtifactError as exc:
-            logger.error("生成 ablation artifact 失败: %s", exc)
+            logger.error("生成 ablation artifact 失败: %s", type(exc).__name__)
             sys.exit(1)
 
 

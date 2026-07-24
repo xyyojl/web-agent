@@ -14,6 +14,7 @@ run_eval.main_async().
 """
 
 import json
+import logging
 import os
 import secrets
 from unittest.mock import AsyncMock, patch
@@ -171,28 +172,30 @@ def test_default_summary_uses_registered_type_values_without_task_keyword():
 
 
 async def test_eval_runner_persisted_outputs_redact_registered_type_value(tmp_path, caplog):
-    """runner 生成新的 eval_summary/artifact 时，所有落盘边界共用登记值。"""
-    secret = f"typed-{secrets.token_urlsafe(18)}"
+    """Eval 日志与持久化边界都必须复用 T1 的运行期脱敏集合。"""
+    fixed_secret = "TEST_PASSWORD_DO_NOT_USE"
+    random_secret = f"typed-{secrets.token_urlsafe(18)}"
     summary_path = str(tmp_path / "eval_summary.md")
     artifact_dir = str(tmp_path / "artifact")
     outcome = _make_outcome(case_id="L01", succeeded=False)
-    outcome.case["task"] = "更新账户资料后提交"
-    outcome.sensitive_values.add(secret)
+    outcome.case["task"] = f"更新账户资料 {fixed_secret} 与 {random_secret} 后提交"
+    outcome.sensitive_values.update({fixed_secret, random_secret})
     assert outcome.agent_result is not None
     outcome.agent_result["task"] = outcome.case["task"]
-    outcome.agent_result["output"] = f"agent_result.output echoed {secret}"
-    outcome.agent_result["fail_reason"] = f"fail_reason echoed {secret}"
+    outcome.agent_result["output"] = f"agent_result.output echoed {fixed_secret}"
+    outcome.agent_result["fail_reason"] = f"fail_reason echoed {fixed_secret}"
     assert outcome.verify_result is not None
-    outcome.verify_result["reason"] = f"verify_result.reason echoed {secret}"
-    outcome.crash_reason = f"crash_reason echoed {secret}"
+    outcome.verify_result["reason"] = f"verify_result.reason echoed {random_secret}"
+    outcome.crash_reason = f"crash_reason echoed {random_secret}"
 
-    with patch("eval.run_eval.run_one_case", new_callable=AsyncMock, return_value=outcome):
-        with patch("eval.run_eval._SUMMARY_PATH", summary_path):
-            with patch("eval.run_eval._get_git_info", return_value=("test-sha", False)):
-                await run_eval.main_async(
-                    suite_arg="local", case_arg="L01", artifact_dir=artifact_dir,
-                    archive_case_ids=None,
-                )
+    with caplog.at_level(logging.INFO, logger="eval.run_eval"):
+        with patch("eval.run_eval.run_one_case", new_callable=AsyncMock, return_value=outcome):
+            with patch("eval.run_eval._SUMMARY_PATH", summary_path):
+                with patch("eval.run_eval._get_git_info", return_value=("test-sha", False)):
+                    await run_eval.main_async(
+                        suite_arg="local", case_arg="L01", artifact_dir=artifact_dir,
+                        archive_case_ids=None,
+                    )
 
     persisted_paths = (
         summary_path,
@@ -201,9 +204,26 @@ async def test_eval_runner_persisted_outputs_redact_registered_type_value(tmp_pa
     )
     for path in persisted_paths:
         text = open(path, encoding="utf-8").read()
-        assert secret not in text
+        assert fixed_secret not in text
+        assert random_secret not in text
         assert "[REDACTED:browser_type_input]" in text
-    assert secret not in caplog.text
+    assert fixed_secret not in caplog.text
+    assert random_secret not in caplog.text
+    assert "case L01 完成: FAIL（任务：" in caplog.text
+    assert "case L01 失败原因: runner_crash:" in caplog.text
+
+
+async def test_eval_runner_keeps_ordinary_task_summary_in_logs(tmp_path, caplog):
+    """负向/兼容性验证：普通任务仍记录可读摘要、case ID 与成功状态。"""
+    outcome = _make_outcome(case_id="L01", succeeded=True)
+    with caplog.at_level(logging.INFO, logger="eval.run_eval"):
+        with patch("eval.run_eval.run_one_case", new_callable=AsyncMock, return_value=outcome):
+            with patch("eval.run_eval._SUMMARY_PATH", str(tmp_path / "eval_summary.md")):
+                await run_eval.main_async("local", "L01", None, None)
+
+    assert "开始运行 case L01" not in caplog.text  # 单 case 路径不重复记录开始日志
+    assert "case L01 完成: PASS（任务：test task）" in caplog.text
+    assert "[REDACTED:browser_type_input]" not in caplog.text
 
 
 async def test_trace_archived_with_mock(tmp_path):

@@ -100,6 +100,16 @@ def _render_summary_md(
     return "\n".join(lines) + "\n"
 
 
+def _log_case_completion(outcome: CaseOutcome) -> None:
+    """记录 case 结果；所有来自 outcome 的自由文本先走 T1 脱敏边界。"""
+    case_id = outcome.case.get("id", "?")
+    status = "PASS" if outcome.succeeded else "FAIL"
+    safe_task, safe_reason = redact_outcome_failure_fields(outcome)
+    logger.info("case %s 完成: %s（任务：%s）", case_id, status, safe_task)
+    if not outcome.succeeded:
+        logger.warning("case %s 失败原因: %s", case_id, safe_reason)
+
+
 def _check_robots_txt(url: str) -> bool:
     """[R3-5] 检查 URL 是否被目标站点的 robots.txt 允许。
 
@@ -119,7 +129,11 @@ def _check_robots_txt(url: str) -> bool:
         # 404 或其他状态码：没有 robots.txt 限制，允许
         return True
     except (httpx.RequestError, OSError, ValueError) as exc:
-        logger.warning("无法获取 robots.txt: %s，保守允许访问（%s）", robots_url, exc)
+        logger.warning(
+            "无法获取 robots.txt: %s，保守允许访问（%s）",
+            robots_url,
+            type(exc).__name__,
+        )
         return True
 
 
@@ -160,10 +174,9 @@ async def _run_suite(suite: str, config: AgentConfig) -> list[CaseOutcome]:
             if url:
                 await _enforce_domain_politeness(url)
 
-        logger.info("运行 case %s: %s", case_id, case.get("task", ""))
+        logger.info("开始运行 case %s", case_id)
         outcome = await run_one_case(case, config)
-        status = "PASS" if outcome.succeeded else "FAIL"
-        logger.info("case %s 完成: %s", case_id, status)
+        _log_case_completion(outcome)
         outcomes.append(outcome)
         # 免费模型 RPM 较低，case 之间主动等待可避免触发 429。
         # 付费模型保持默认 case_delay=0，此分支不会执行。
@@ -205,7 +218,7 @@ async def main_async(
                         found_suite = suite
                         break
                 except (OSError, json.JSONDecodeError) as exc:
-                    logger.error("加载指定的 case 失败: %s (%s)", path, exc)
+                    logger.error("加载指定的 case 失败: %s (%s)", path, type(exc).__name__)
                     sys.exit(1)
 
         if found_case is None or found_suite is None:
@@ -231,8 +244,7 @@ async def main_async(
         else:
             outcome = await run_one_case(found_case, config)
 
-        status = "PASS" if outcome.succeeded else "FAIL"
-        logger.info("case %s 完成: %s", found_case.get("id", "?"), status)
+        _log_case_completion(outcome)
 
         all_outcomes[found_suite] = [outcome]
         suite_metrics[found_suite] = compute_metrics([outcome])
@@ -271,7 +283,7 @@ async def main_async(
             )
             print(f"artifact 已生成: {os.path.abspath(artifact_dir)}")
         except ArtifactError as exc:
-            logger.error("生成 artifact 失败: %s", exc)
+            logger.error("生成 artifact 失败: %s", type(exc).__name__)
             sys.exit(1)
 
 
