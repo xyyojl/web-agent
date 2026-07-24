@@ -18,6 +18,7 @@ through run_ablation.main_async().
 
 import json
 import os
+import secrets
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -527,3 +528,43 @@ async def test_ablation_results_redact_sensitive_task_value(tmp_path):
         text = open(path, encoding="utf-8").read()
         assert secret not in text
         assert "[REDACTED:browser_type_input]" in text
+
+
+async def test_ablation_persistence_uses_registered_type_values_without_task_keyword(tmp_path):
+    """本地与 artifact 消融输出必须复用 CaseOutcome 的运行期脱敏集合。"""
+    secret = f"typed-{secrets.token_urlsafe(18)}"
+    artifact_dir = str(tmp_path / "ablation-registered-redaction")
+    results_path = str(tmp_path / "ablation_results.json")
+
+    async def _mock(case, _config):
+        outcome = _make_outcome(case_id=case["id"], succeeded=False)
+        outcome.case["task"] = "更新账户资料后提交"
+        outcome.sensitive_values.add(secret)
+        assert outcome.agent_result is not None
+        outcome.agent_result["task"] = outcome.case["task"]
+        outcome.agent_result["output"] = f"agent_result.output echoed {secret}"
+        outcome.agent_result["fail_reason"] = f"fail_reason echoed {secret}"
+        assert outcome.verify_result is not None
+        outcome.verify_result["reason"] = f"verify_result.reason echoed {secret}"
+        outcome.crash_reason = f"crash_reason echoed {secret}"
+        return outcome
+
+    with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, side_effect=_mock):
+        with patch("eval.run_ablation._RESULTS_PATH", results_path):
+            await run_ablation.main_async(
+                suite_arg="local",
+                case_arg="L01",
+                artifact_dir=artifact_dir,
+                run_count=1,
+                exclude_from_avg=[],
+            )
+
+    persisted_paths = (
+        results_path,
+        os.path.join(artifact_dir, "ablation_results.json"),
+        os.path.join(artifact_dir, "summary.md"),
+    )
+    for path in persisted_paths:
+        text = open(path, encoding="utf-8").read()
+        assert secret not in text
+    assert "[REDACTED:browser_type_input]" in open(results_path, encoding="utf-8").read()

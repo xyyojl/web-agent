@@ -4,11 +4,15 @@ case 加载的容错行为，以及 CaseOutcome 的派生属性。
 """
 
 import json
+import logging
 import os
+import secrets
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from agent.types import AgentResult, EvalCase, VerifyResult
+from agent.types import AgentResult, EvalCase, LLMAction, ObserveResult, ToolResult, VerifyResult
+from agent.agent_controller import AgentController
 from agent.config import AgentConfig
 from eval.eval_core import (
     ArtifactError,
@@ -24,9 +28,15 @@ from eval.eval_core import (
     compute_metrics,
     compute_raw_metrics,
     load_cases,
+    outcome_sensitive_values,
     render_artifact_summary,
+    run_one_case,
     write_artifact,
 )
+
+# 两个 runner 在模块加载时读取 .env；测试必须隔离真实环境。
+with patch("dotenv.load_dotenv"):
+    from eval import run_ablation, run_eval
 
 
 def _case(**overrides) -> EvalCase:
@@ -153,6 +163,102 @@ def test_case_outcome_display_fail_reason_uses_verify_reason_when_no_fail_reason
 def test_case_outcome_display_fail_reason_unknown_fallback():
     outcome = CaseOutcome(case=_case())
     assert outcome.display_fail_reason == "unknown"
+
+
+async def test_verifier_exception_after_real_type_redacts_logs_and_all_persistence(tmp_path, caplog):
+    """真实 type 输入后 verifier 崩溃时，日志和所有持久化边界均不得泄露。"""
+    secret = f"typed-{secrets.token_urlsafe(18)}"
+    task = "更新账户资料后提交"
+    case = _case(task=task)
+    controller = AgentController(AgentConfig(
+        trace_dir=str(tmp_path / "traces"), max_steps=1, step_delay=0,
+    ))
+    obs: ObserveResult = {
+        "url": "https://example.test", "title": "账户更新",
+        "visible_text_summary": "请输入资料", "text_hash": "h",
+        "interactive_elements": [], "screenshot_path": str(tmp_path / "step.png"),
+    }
+    action: LLMAction = {
+        "action": "type", "selector": "css=#profile", "text": secret,
+        "value": None, "reason": "填写账户资料",
+    }
+    page = MagicMock()
+    locator = MagicMock()
+    locator.count = AsyncMock(return_value=1)
+    locator.evaluate_all = AsyncMock(return_value=[{
+        "tag_name": "input", "type": "text", "id": "profile",
+        "name": "profile", "autocomplete": None, "aria_label": None,
+        "placeholder": None, "label_text": "账户资料",
+    }])
+    locator.fill = AsyncMock(return_value=None)
+    page.locator.return_value = locator
+    controller.executor.page = page
+    controller.executor.open = AsyncMock(return_value=ToolResult(
+        success=True, page_changed=True, output="https://example.test", error_msg=None,
+    ))
+    controller.executor.close = AsyncMock(return_value=None)
+    controller.observer.observe = AsyncMock(return_value=obs)
+    controller.planner.plan = AsyncMock(return_value="填写账户资料")
+    controller.selector.select = AsyncMock(return_value=action)
+    verifier = MagicMock()
+    verifier.verify = AsyncMock(side_effect=RuntimeError(f"verifier echoed {secret}"))
+
+    with caplog.at_level(logging.ERROR, logger="eval.eval_core"):
+        with patch("eval.eval_core.AgentController", return_value=controller), \
+             patch("eval.eval_core.Verifier", return_value=verifier):
+            outcome = await run_one_case(case, controller.config)
+
+    locator.fill.assert_awaited_once_with(secret)  # 真实 PlaywrightExecutor -> browser_type 路径
+    assert outcome.crash_reason == f"verifier echoed {secret}"
+    assert secret in outcome.sensitive_values
+    assert secret in outcome_sensitive_values(outcome)
+    assert secret not in caplog.text
+    assert "Traceback" not in caplog.text
+    assert f"case {case['id']} 执行时发生未预期异常: RuntimeError" in caplog.text
+
+    summary_path = str(tmp_path / "eval_summary.md")
+    eval_artifact_dir = str(tmp_path / "eval-artifact")
+    ablation_results_path = str(tmp_path / "ablation_results.json")
+    ablation_artifact_dir = str(tmp_path / "ablation-artifact")
+    with patch("eval.run_eval.run_one_case", new_callable=AsyncMock, return_value=outcome), \
+         patch("eval.run_eval._SUMMARY_PATH", summary_path), \
+         patch("eval.run_eval._get_git_info", return_value=("test-sha", False)):
+        await run_eval.main_async("local", "L01", eval_artifact_dir, None)
+    with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, return_value=outcome), \
+         patch("eval.run_ablation._RESULTS_PATH", ablation_results_path), \
+         patch("eval.run_ablation._get_git_info", return_value=("test-sha", False)):
+        await run_ablation.main_async("local", "L01", ablation_artifact_dir, 1, [])
+
+    persisted_paths = (
+        controller.tracer.trace_path,
+        controller.tracer.report_path,
+        summary_path,
+        os.path.join(eval_artifact_dir, "results.json"),
+        os.path.join(eval_artifact_dir, "summary.md"),
+        ablation_results_path,
+        os.path.join(ablation_artifact_dir, "ablation_results.json"),
+        os.path.join(ablation_artifact_dir, "summary.md"),
+    )
+    for path in persisted_paths:
+        persisted = open(path, encoding="utf-8").read()
+        assert secret not in persisted
+    assert "[REDACTED:browser_type_input]" in open(
+        os.path.join(eval_artifact_dir, "results.json"), encoding="utf-8"
+    ).read()
+
+
+def test_outcome_redaction_keeps_unregistered_failure_evidence():
+    """负向验证：未登记的普通失败证据不应被无差别替换。"""
+    ordinary_reason = "element_not_found"
+    outcome = _outcome(
+        case=_case(task="点击取消按钮"),
+        agent_result=_agent_result(success=False, fail_reason=ordinary_reason),
+        verify_success=False,
+    )
+    outcome.sensitive_values.add("only-this-value-is-sensitive")
+
+    record = _build_case_record(outcome, "local")
+    assert record["agent_result"]["fail_reason"] == ordinary_reason
 
 
 # ---------- metric helper functions ----------
@@ -343,6 +449,8 @@ def test_build_case_record_contains_all_required_fields():
     assert record["crash_reason"] is None
     assert "last_screenshot" in record
     assert record["trace_dir"] is not None
+    # 运行期脱敏集合只能在内存中传播，绝不能成为 artifact 契约的一部分。
+    assert "sensitive_values" not in record
 
 
 def test_build_case_record_crash_case_not_pass():

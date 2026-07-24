@@ -83,6 +83,10 @@ class CaseOutcome:
     # 下层组件兜住的异常才会落到这里；正常的任务失败走 agent_result/
     # verify_result 表达，不算"崩溃"。
     crash_reason: str | None = None
+    # TraceLogger 在 browser_type() 执行前登记的原始输入值。它只在本次
+    # 运行的内存数据流中存在，供所有 Eval / Artifact / Ablation 写盘边界
+    # 使用与 trace/report 相同的脱敏集合；不得序列化为结果字段。
+    sensitive_values: set[str] = field(default_factory=set)
 
     @property
     def succeeded(self) -> bool:
@@ -107,10 +111,16 @@ class CaseOutcome:
 
 
 def outcome_sensitive_values(outcome: CaseOutcome) -> set[str]:
-    """收集 artifact 边界可见的敏感赋值，供同一 outcome 的字段共同脱敏。"""
+    """收集同一 outcome 的运行期脱敏值，供所有持久化边界共同使用。
+
+    优先使用 TraceLogger 经 CaseOutcome 传递的 browser_type 输入；任务文本
+    的赋值提取仅保留给手工构造的历史 outcome 的兼容兜底，不能作为真实
+    运行时脱敏的依赖。
+    """
     task = outcome.case.get("task", "")
     fail_reason = outcome.display_fail_reason
-    values = extract_sensitive_values(task)
+    values = set(outcome.sensitive_values)
+    values.update(extract_sensitive_values(task))
     if outcome.agent_result:
         values.update(extract_sensitive_values(outcome.agent_result.get("task")))
     values.update(extract_sensitive_values(fail_reason))
@@ -181,8 +191,10 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
     """
     outcome = CaseOutcome(case=case)
     case_id = case.get("id", "?")
+    controller: AgentController | None = None
     try:
         controller = AgentController(config)
+        assert controller is not None
         # 用局部变量承接返回值：controller.run() 的返回类型是不带 Optional 的
         # AgentResult，局部变量的类型窄化比 outcome.agent_result 这种实例
         # 属性更可靠，后面几行都基于这个局部变量，不再重复读取实例属性。
@@ -193,8 +205,17 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
         verifier = Verifier(config)
         outcome.verify_result = await verifier.verify(case, agent_result)
     except Exception as exc:  # 调用方批量任务的最后一道兜底，不能让它向上传播
-        logger.exception("case %s 执行时发生未预期异常", case_id)
+        # crash_reason 仍需在内存中保留，交给后续统一脱敏边界处理；但日志
+        # 不能写入异常消息或 traceback，因为两者都可能携带 browser_type 输入。
+        logger.error("case %s 执行时发生未预期异常: %s", case_id, type(exc).__name__)
         outcome.crash_reason = str(exc)
+    finally:
+        # TraceLogger 是 browser_type 输入的唯一权威来源。即使 Verifier
+        # 崩溃，也要把此前已登记值带到 CaseOutcome，让 crash_reason、
+        # verify_result、agent_result.output 等所有后续持久化字段共用同一
+        # 脱敏边界。
+        if controller is not None:
+            outcome.sensitive_values.update(controller.tracer.registered_sensitive_values)
     return outcome
 
 

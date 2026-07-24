@@ -15,6 +15,7 @@ run_eval.main_async().
 
 import json
 import os
+import secrets
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -143,6 +144,66 @@ def test_default_summary_redacts_failed_task():
     assert "| L01 |" in summary
     assert "step-sensitive.png" in summary
     assert "| L02 | 点击取消按钮 | element_not_found | step-ordinary.png |" in summary
+
+
+def test_default_summary_uses_registered_type_values_without_task_keyword():
+    """eval_summary.md 不能依赖 task 的“密码修改为”句式来发现输入值。"""
+    secret = f"typed-{secrets.token_urlsafe(18)}"
+    outcome = _make_outcome(case_id="L01", succeeded=False)
+    outcome.case["task"] = "更新账户资料后提交"
+    outcome.sensitive_values.add(secret)
+    assert outcome.agent_result is not None
+    outcome.agent_result["task"] = outcome.case["task"]
+    outcome.agent_result["fail_reason"] = f"fail_reason echoed {secret}"
+    verify_result: VerifyResult = {
+        "case_id": "L01", "success": False,
+        "reason": f"verify_result.reason echoed {secret}", "confidence": 0.0,
+    }
+    outcome.verify_result = verify_result
+    outcome.crash_reason = f"crash_reason echoed {secret}"
+
+    summary = run_eval._render_summary_md(
+        {"local": run_eval.compute_metrics([outcome])}, {"local": [outcome]},
+    )
+
+    assert secret not in summary
+    assert "[REDACTED:browser_type_input]" in summary
+
+
+async def test_eval_runner_persisted_outputs_redact_registered_type_value(tmp_path, caplog):
+    """runner 生成新的 eval_summary/artifact 时，所有落盘边界共用登记值。"""
+    secret = f"typed-{secrets.token_urlsafe(18)}"
+    summary_path = str(tmp_path / "eval_summary.md")
+    artifact_dir = str(tmp_path / "artifact")
+    outcome = _make_outcome(case_id="L01", succeeded=False)
+    outcome.case["task"] = "更新账户资料后提交"
+    outcome.sensitive_values.add(secret)
+    assert outcome.agent_result is not None
+    outcome.agent_result["task"] = outcome.case["task"]
+    outcome.agent_result["output"] = f"agent_result.output echoed {secret}"
+    outcome.agent_result["fail_reason"] = f"fail_reason echoed {secret}"
+    assert outcome.verify_result is not None
+    outcome.verify_result["reason"] = f"verify_result.reason echoed {secret}"
+    outcome.crash_reason = f"crash_reason echoed {secret}"
+
+    with patch("eval.run_eval.run_one_case", new_callable=AsyncMock, return_value=outcome):
+        with patch("eval.run_eval._SUMMARY_PATH", summary_path):
+            with patch("eval.run_eval._get_git_info", return_value=("test-sha", False)):
+                await run_eval.main_async(
+                    suite_arg="local", case_arg="L01", artifact_dir=artifact_dir,
+                    archive_case_ids=None,
+                )
+
+    persisted_paths = (
+        summary_path,
+        os.path.join(artifact_dir, "results.json"),
+        os.path.join(artifact_dir, "summary.md"),
+    )
+    for path in persisted_paths:
+        text = open(path, encoding="utf-8").read()
+        assert secret not in text
+        assert "[REDACTED:browser_type_input]" in text
+    assert secret not in caplog.text
 
 
 async def test_trace_archived_with_mock(tmp_path):

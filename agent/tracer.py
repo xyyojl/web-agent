@@ -87,6 +87,17 @@ class TraceLogger:
         """在 LLM 规划前登记任务中的敏感赋值，覆盖其后续的自由文本回显。"""
         self._sensitive_values.update(extract_sensitive_values(task))
 
+    @property
+    def registered_sensitive_values(self) -> set[str]:
+        """返回本次 run 已登记的 browser_type 输入值副本。
+
+        Eval 层需要把同一套运行期脱敏边界带到 artifact/summary 的持久化
+        入口；返回副本，避免调用方修改 TraceLogger 自己维护的集合。
+        该值只能在内存中的 CaseOutcome 间传递，绝不能作为 report 或
+        artifact 字段写盘。
+        """
+        return set(self._sensitive_values)
+
     def redact_for_persistence(self, value: str | None) -> str | None:
         return self._redact(value)
 
