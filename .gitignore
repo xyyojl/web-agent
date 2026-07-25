@@ -45,7 +45,7 @@ test-results/
 *.log
 
 # Eval
-traces/
+/traces/
 eval/eval_summary.md
 eval/ablation_results.json
 # artifact 目录不设忽略规则，可作为可复核证据提交。
