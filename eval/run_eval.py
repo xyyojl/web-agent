@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -58,8 +59,37 @@ _SUMMARY_PATH = os.path.join(_PROJECT_ROOT, "eval", "eval_summary.md")
 # 实现者判断点：2 秒足以避免对目标站点造成突发请求压力，同时不过分拖慢 eval。
 _PUBLIC_REQUEST_MIN_INTERVAL = 2.0
 
+_ARTIFACT_DIR_NAME_RE = re.compile(r"^eval-(\d{8})$")
+
 # 记录各域名最近一次访问时间，用于同域名礼貌性间隔控制
 _last_domain_access: dict[str, float] = {}
+
+
+def _is_valid_artifact_dir(artifact_dir: str) -> bool:
+    """Return whether an Eval artifact path uses the reviewed date-based name.
+
+    The parent directory intentionally remains configurable for test isolation, while
+    the final path component is stable for committed Eval evidence.
+    """
+    name = os.path.basename(os.path.normpath(artifact_dir))
+    match = _ARTIFACT_DIR_NAME_RE.fullmatch(name)
+    if match is None:
+        return False
+    try:
+        datetime.strptime(match.group(1), "%Y%m%d")
+    except ValueError:
+        return False
+    return True
+
+
+def _artifact_dir_argument(value: str) -> str:
+    """Argparse validator for the committed Eval artifact naming contract."""
+    if not _is_valid_artifact_dir(value):
+        raise argparse.ArgumentTypeError(
+            "artifact directory must end with eval-YYYYMMDD (for example "
+            "eval/artifacts/eval-20260725)"
+        )
+    return value
 
 
 def _render_summary_md(
@@ -196,6 +226,11 @@ async def main_async(
     artifact_dir: str | None = None,
     archive_case_ids: list[str] | None = None,
 ) -> None:
+    if artifact_dir and not _is_valid_artifact_dir(artifact_dir):
+        raise ValueError(
+            "artifact directory must end with eval-YYYYMMDD (for example "
+            "eval/artifacts/eval-20260725)"
+        )
     git_info = _get_git_info() if artifact_dir else None
     config = AgentConfig.from_env()
 
@@ -304,6 +339,7 @@ def main() -> None:
     parser.add_argument(
         "--artifact-dir",
         default=None,
+        type=_artifact_dir_argument,
         help="指定 artifact 输出目录（相对路径），生成可提交的评测证据",
     )
     parser.add_argument(

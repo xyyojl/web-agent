@@ -88,7 +88,7 @@ async def test_artifact_generation_with_mock(tmp_path):
 
     验证 results 的 case 数和 metrics 分母一致（local suite 共 11 个 case）。
     """
-    artifact_dir = str(tmp_path / "test-artifact")
+    artifact_dir = str(tmp_path / "eval-20260725")
 
     mock_outcome = _make_outcome()
     with patch("eval.run_eval.run_one_case", new_callable=AsyncMock, return_value=mock_outcome):
@@ -176,7 +176,7 @@ async def test_eval_runner_persisted_outputs_redact_registered_type_value(tmp_pa
     fixed_secret = "TEST_PASSWORD_DO_NOT_USE"
     random_secret = f"typed-{secrets.token_urlsafe(18)}"
     summary_path = str(tmp_path / "eval_summary.md")
-    artifact_dir = str(tmp_path / "artifact")
+    artifact_dir = str(tmp_path / "eval-20260725")
     outcome = _make_outcome(case_id="L01", succeeded=False)
     outcome.case["task"] = f"更新账户资料 {fixed_secret} 与 {random_secret} 后提交"
     outcome.sensitive_values.update({fixed_secret, random_secret})
@@ -239,7 +239,7 @@ async def test_trace_archived_with_mock(tmp_path):
     with open(os.path.join(trace_dir, "step-001.png"), "wb") as f:
         f.write(b"fake png")
 
-    artifact_dir = str(tmp_path / "artifact-traces")
+    artifact_dir = str(tmp_path / "eval-20260725")
 
     with patch("eval.run_eval.run_one_case", new_callable=AsyncMock, return_value=mock_outcome):
         with patch("eval.run_eval._SUMMARY_PATH", str(tmp_path / "eval_summary.md")):
@@ -262,7 +262,7 @@ async def test_trace_archived_with_mock(tmp_path):
 
 async def test_artifact_dir_nonempty_fails(tmp_path):
     """负向验证: 对已存在且非空 artifact 目录再次运行，不得覆盖，必须失败。"""
-    artifact_dir = str(tmp_path / "existing")
+    artifact_dir = str(tmp_path / "eval-20260725")
     os.makedirs(artifact_dir)
     with open(os.path.join(artifact_dir, "old.txt"), "w") as f:
         f.write("old")
@@ -279,7 +279,7 @@ async def test_artifact_dir_nonempty_fails(tmp_path):
 
 async def test_archive_case_not_found_fails(tmp_path):
     """负向验证: 指定不存在的 --archive-case-traces X99，必须失败。"""
-    artifact_dir = str(tmp_path / "artifact-x99")
+    artifact_dir = str(tmp_path / "eval-20260725")
 
     mock_outcome = _make_outcome()
     with patch("eval.run_eval.run_one_case", new_callable=AsyncMock, return_value=mock_outcome):
@@ -294,7 +294,7 @@ async def test_archive_case_not_found_fails(tmp_path):
 
 async def test_crash_reason_recorded(tmp_path):
     """负向验证: case runner crash 时，artifact 中必须记录 crash_reason，不能把 case 记为 pass。"""
-    artifact_dir = str(tmp_path / "artifact-crash")
+    artifact_dir = str(tmp_path / "eval-20260725")
 
     mock_outcome = _make_outcome(crash="unexpected error")
     with patch("eval.run_eval.run_one_case", new_callable=AsyncMock, return_value=mock_outcome):
@@ -334,3 +334,25 @@ async def test_no_artifact_dir_writes_summary_only(tmp_path):
     assert os.path.isfile(summary_path)
     # 没有 artifact 目录被创建
     assert not os.path.isdir(str(tmp_path / "test-artifact"))
+
+
+@pytest.mark.parametrize(
+    "artifact_dir",
+    [
+        "eval/artifacts/20260723-local-public",
+        "eval/artifacts/eval-2026072",
+        "eval/artifacts/eval-20260230",
+    ],
+)
+async def test_artifact_dir_requires_eval_date_name(tmp_path, artifact_dir):
+    """负向契约：旧格式、位数不完整和无效日期均不得写入 artifact。"""
+    target = str(tmp_path / artifact_dir)
+
+    with pytest.raises(ValueError, match="eval-YYYYMMDD"):
+        await run_eval.main_async("local", artifact_dir=target)
+
+
+def test_artifact_dir_accepts_date_based_name():
+    """正向契约：通用合法日期都可作为 Eval artifact 目录后缀。"""
+    assert run_eval._is_valid_artifact_dir("eval/artifacts/eval-20260725")
+    assert run_eval._is_valid_artifact_dir("/tmp/eval-20240229")
