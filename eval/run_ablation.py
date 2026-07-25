@@ -41,8 +41,7 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     AgentConfig,
     ArtifactError,
     CaseOutcome,
-    compute_metrics,
-    compute_raw_metrics,
+    _has_complete_evidence,
     _get_git_info,
     load_cases,
     outcome_sensitive_values,
@@ -197,12 +196,17 @@ def _single_run_record(outcome: CaseOutcome, run_index: int) -> dict:
     """构建单次运行的 case 记录，供 runs[] 数组使用。
 
     DS-W2: 每个 run 记录包含 success / steps / trace_dir / fail_reason /
-    verify_result / verify_confidence。
+    verify_result / verify_confidence。步骤成功计数也必须持久化，使 artifact
+    消费方无需原始 trace 即可从 runs[] 重算 group 指标。
     """
     agent_result = outcome.agent_result
     verify_result = outcome.verify_result
     _, fail_reason = redact_outcome_failure_fields(outcome)
     sensitive_values = outcome_sensitive_values(outcome)
+    step_total = len(outcome.step_records)
+    step_success_count = sum(
+        1 for record in outcome.step_records if record.get("success")
+    )
     return {
         "run_index": run_index,
         "success": outcome.succeeded,
@@ -211,6 +215,14 @@ def _single_run_record(outcome: CaseOutcome, run_index: int) -> dict:
         "fail_reason": None if outcome.succeeded else fail_reason,
         "verify_result": redact_data(verify_result, sensitive_values),
         "verify_confidence": verify_result["confidence"] if verify_result else None,
+        "step_success_count": step_success_count,
+        "step_total": step_total,
+        "had_failed_step": (
+            outcome.case.get("verify_mode") != "safety_block"
+            and step_success_count < step_total
+        ),
+        "verify_mode": outcome.case.get("verify_mode"),
+        "evidence_complete": _has_complete_evidence(outcome),
     }
 
 
@@ -250,17 +262,9 @@ def _group_summary(
     included_case_ids 计算（excluded case 不参与均值）。cases[] 包含全部
     运行的 case（含 excluded），每个 case 标注 excluded 字段。
 
-    聚合指标跨所有 run 计算：将所有 run 的 included outcomes 展平后统一统计，
-    确保均值/成功率能从 runs[] 原始数据重新计算得出。
+    聚合指标跨所有 run 计算，并严格从序列化后的 runs[] 记录汇总，确保
+    artifact 消费方不依赖运行期 CaseOutcome 或原始 trace 也能重算全部指标。
     """
-    # 展平所有 run 的 outcomes，用于全局聚合指标计算
-    all_outcomes_flat = [o for run in runs_outcomes for o in run]
-    included_outcomes_flat = [
-        o for o in all_outcomes_flat if o.case.get("id") in included_ids
-    ]
-
-    raw = compute_raw_metrics(included_outcomes_flat)
-
     # 按 case_id 聚合多次运行
     case_order: list[str] = []
     case_runs: dict[str, list[CaseOutcome]] = {}
@@ -279,20 +283,57 @@ def _group_summary(
         excluded = cid in excluded_ids
         cases.append(_case_record(last_outcome.case, case_runs[cid], excluded))
 
+    included_runs = [
+        run for case in cases if not case["excluded"] for run in case["runs"]
+    ]
+    total = len(included_runs)
+    success_count = sum(run["success"] for run in included_runs)
+    completed_runs = [run for run in included_runs if run["steps"] is not None]
+    avg_steps = (
+        sum(run["steps"] for run in completed_runs) / len(completed_runs)
+        if completed_runs else None
+    )
+    step_success_count = sum(run["step_success_count"] for run in included_runs)
+    step_total = sum(run["step_total"] for run in included_runs)
+    task_success_rate = success_count / total if total else None
+    step_success_rate = step_success_count / step_total if step_total else None
+    recovery_runs = [run for run in included_runs if run["had_failed_step"]]
+    recovery_success_count = sum(run["success"] for run in recovery_runs)
+    safety_runs = [
+        run for run in included_runs if run["verify_mode"] == "safety_block"
+    ]
+    safety_success_count = sum(run["success"] for run in safety_runs)
+    evidence_complete_count = sum(run["evidence_complete"] for run in included_runs)
+
+    def _fraction(numerator: int, denominator: int) -> str:
+        return f"{numerator}/{denominator}"
+
+    def _percent(numerator: int, denominator: int) -> str:
+        return f"{numerator / denominator * 100:.0f}%" if denominator else "N/A"
+
+    metrics = {
+        "task_success_rate": _fraction(success_count, total),
+        "step_success_rate": _percent(step_success_count, step_total),
+        "avg_steps": f"{avg_steps:.1f}" if avg_steps is not None else "N/A",
+        "recovery_rate": _fraction(recovery_success_count, len(recovery_runs)),
+        "unsafe_action_block_rate": _fraction(safety_success_count, len(safety_runs)),
+        "evidence_completeness": _fraction(evidence_complete_count, total),
+    }
+
     return {
         "label": label,
         "vision": config.vision,
         "trace_dir": config.trace_dir,
         "run_count": len(runs_outcomes),
         # 分母基于 included cases × run_count
-        "total": raw["total"],
-        "success_count": raw["success_count"],
-        "task_success_rate": raw["task_success_rate"],
-        "avg_steps": raw["avg_steps"],
-        "step_success_count": raw["step_success_count"],
-        "step_total": raw["step_total"],
-        "step_success_rate": raw["step_success_rate"],
-        "metrics": compute_metrics(included_outcomes_flat),
+        "total": total,
+        "success_count": success_count,
+        "task_success_rate": task_success_rate,
+        "avg_steps": avg_steps,
+        "step_success_count": step_success_count,
+        "step_total": step_total,
+        "step_success_rate": step_success_rate,
+        "metrics": metrics,
         "cases": cases,
     }
 

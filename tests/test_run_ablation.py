@@ -319,6 +319,40 @@ async def test_run_count_gt_1_produces_runs_array(tmp_path):
     assert dom_group["total"] == 9
 
 
+def test_group_metrics_are_recomputable_from_per_run_step_counts():
+    """Contract: group 的全部指标必须由持久化 runs[] 独立重算。"""
+    first = _make_outcome(case_id="L01", succeeded=True, steps=2)
+    first.step_records = [{"success": True}, {"success": False}]
+    second = _make_outcome(case_id="L01", succeeded=False, steps=3)
+    second.step_records = [
+        {"success": True}, {"success": True}, {"success": False},
+    ]
+
+    group = run_ablation._group_summary(
+        [[first], [second]], AgentConfig(), "dom_only", {"L01"}, set(),
+    )
+    runs = group["cases"][0]["runs"]
+
+    assert [run["step_success_count"] for run in runs] == [1, 2]
+    assert [run["step_total"] for run in runs] == [2, 3]
+    assert group["success_count"] == sum(run["success"] for run in runs)
+    assert group["total"] == len(runs)
+    assert group["avg_steps"] == sum(run["steps"] for run in runs) / len(runs)
+    assert group["step_success_count"] == sum(
+        run["step_success_count"] for run in runs
+    )
+    assert group["step_total"] == sum(run["step_total"] for run in runs)
+    assert group["step_success_rate"] == 3 / 5
+    assert group["metrics"] == {
+        "task_success_rate": "1/2",
+        "step_success_rate": "60%",
+        "avg_steps": "2.5",
+        "recovery_rate": "1/2",
+        "unsafe_action_block_rate": "0/0",
+        "evidence_completeness": "0/2",
+    }
+
+
 async def test_trace_subdir_isolation_maintained(tmp_path):
     """回归检查: DOM-only 与 Vision 的 trace 子目录隔离保持不变。"""
     artifact_dir = str(tmp_path / "ablation-trace")
