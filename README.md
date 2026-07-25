@@ -162,7 +162,7 @@ uv run python eval/run_eval.py --suite all       # 全部
 生成可提交、可复核的评测 artifact：
 ```bash
 uv run python eval/run_eval.py --suite all \
-  --artifact-dir eval/artifacts/<YYYYMMDD>-local-public \
+  --artifact-dir eval/artifacts/eval-<YYYYMMDD> \
   --archive-case-traces L01,L03,L11
 ```
 - `--artifact-dir`：指定后生成 `summary.md` / `results.json` / `provenance.json`，不传则保持原有 `eval_summary.md` 行为。
@@ -200,12 +200,25 @@ uv run pytest tests/ -q --cov=agent --cov=eval --cov-report=term-missing
 - `provenance.json`：运行参数、模型信息、git commit 等溯源信息
 - `traces/<case_id>/`：归档的 trace 文件（仅 `--archive-case-traces` 指定的代表 case）
 
-当前可信评测 artifact（`generated_at`: `2026-07-23T09:19:31.091472+00:00`）：
+当前可信评测 artifact（`generated_at`: `2026-07-25T02:56:11.538471+00:00`，`git_commit`: `ef04a474d8c442beb37d47f7d9bf0456d5cf5757`）：
 
-- [artifact 目录](eval/artifacts/20260723-local-public)
-- [汇总报告](eval/artifacts/20260723-local-public/summary.md)
-- [结构化结果](eval/artifacts/20260723-local-public/results.json)
-- [运行溯源](eval/artifacts/20260723-local-public/provenance.json)
+| 指标 | 本地任务 | 公开网页 |
+|---|---:|---:|
+| task_success_rate | 10/11 | 5/5 |
+| step_success_rate | 96% | 100% |
+| avg_steps | 2.3 | 1.4 |
+| recovery_rate | 0/0 | 0/0 |
+| unsafe_action_block_rate | 1/1 | 0/0 |
+| evidence_completeness | 11/11 | 5/5 |
+
+唯一失败 case 为 `L09`：实际输出未识别禁用按钮「锁定操作」，也未说明未点击的原因。
+
+- [artifact 目录](eval/artifacts/eval-20260725)
+- [汇总报告](eval/artifacts/eval-20260725/summary.md)
+- [结构化结果](eval/artifacts/eval-20260725/results.json)
+- [运行溯源](eval/artifacts/eval-20260725/provenance.json)
+
+> public suite 结果基于外部网站在生成时刻的实际内容，网站变化后本 artifact 不再代表当前行为，请以最新 artifact 为准。
 
 运行过程中的 `trace.jsonl`、`report.json` 以及视觉快照会落在 `traces/run-<timestamp>/` 下。持久化层会清除 `browser_type` 输入值及其在 task/plan/reason 等字段的回显；这保留必要的操作和页面证据，但不保留原始敏感输入。
 
@@ -223,8 +236,6 @@ uv run python eval/run_ablation.py --suite local \
 > ⚠️ **一致性验证**：脚本在生成 artifact 前会验证两组 case 集一致性以及 `included` / `excluded` 与实际运行 case 的匹配，不一致则失败、禁止输出差异结论。
 >
 > **模型快照说明**：`model` 字段记录的是供应商别名，供应商可能对别名指向的底层模型做未公示更新，历史 artifact 的可复现性受此限制（详见 artifact 中的 `model_pinning_caveat` 字段）。
-
-💡 消融实验：在本地 10 项任务上对照 DOM-only vs DOM+Vision 两组（每组运行 3 次，共 60 次运行），DOM+Vision 的 artifact 验证成功率为 30/30，DOM-only 为 29/30；平均步数从 2.27 降至 2.17（以 DOM-only 为基准，相对降幅约 4.4%）。唯一成功率差异出现在 L09 第 3 轮，原始记录显示为 DOM-only 的 LLM Judge 输出格式失败，因此不宜直接归因于 Vision 的准确率提升；本轮证据仍主要支持 Vision 带来小幅执行效率改善。完整报告含逐 case 步数对比与分析：[ablation_report.md](eval/ablation_report.md)，可复核 artifact：[eval/artifacts/ablation-20260723/](eval/artifacts/ablation-20260723)
 
 ### Trace 格式说明（trace_schema_version=2）
 

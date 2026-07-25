@@ -10,11 +10,11 @@
         "url": "http://localhost:8080/text_find.html",
         "success": true,
         "output": "v2.3.1",
-        "steps": 1,
-        "duration_s": 8.35,
+        "steps": 2,
+        "duration_s": 6.77,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171439-efb48a95",
-        "last_screenshot": "traces/run-20260723-171439-efb48a95/step-001.png"
+        "trace_dir": "traces/run-20260725-105308-45ccd498",
+        "last_screenshot": "traces/run-20260725-105308-45ccd498/step-002.png"
       },
       "verify_result": {
         "case_id": "L01",
@@ -23,8 +23,8 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171439-efb48a95/step-001.png",
-      "trace_dir": "traces/run-20260723-171439-efb48a95"
+      "last_screenshot": "traces/run-20260725-105308-45ccd498/step-002.png",
+      "trace_dir": "traces/run-20260725-105308-45ccd498"
     },
     {
       "case_id": "L02",
@@ -37,10 +37,10 @@
         "success": true,
         "output": "pip install webagent",
         "steps": 2,
-        "duration_s": 7.03,
+        "duration_s": 6.44,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171447-102f7db1",
-        "last_screenshot": "traces/run-20260723-171447-102f7db1/step-002.png"
+        "trace_dir": "traces/run-20260725-105315-f0f4fa3e",
+        "last_screenshot": "traces/run-20260725-105315-f0f4fa3e/step-002.png"
       },
       "verify_result": {
         "case_id": "L02",
@@ -49,8 +49,8 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171447-102f7db1/step-002.png",
-      "trace_dir": "traces/run-20260723-171447-102f7db1"
+      "last_screenshot": "traces/run-20260725-105315-f0f4fa3e/step-002.png",
+      "trace_dir": "traces/run-20260725-105315-f0f4fa3e"
     },
     {
       "case_id": "L03",
@@ -62,11 +62,11 @@
         "url": "http://localhost:8080/tab_nav.html",
         "success": true,
         "output": "结构化页面观察，不传完整 HTML",
-        "steps": 3,
-        "duration_s": 13.66,
+        "steps": 4,
+        "duration_s": 22.65,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171454-08e65a4c",
-        "last_screenshot": "traces/run-20260723-171454-08e65a4c/step-003.png"
+        "trace_dir": "traces/run-20260725-105322-26dcf350",
+        "last_screenshot": "traces/run-20260725-105322-26dcf350/step-004.png"
       },
       "verify_result": {
         "case_id": "L03",
@@ -75,8 +75,8 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171454-08e65a4c/step-003.png",
-      "trace_dir": "traces/run-20260723-171454-08e65a4c"
+      "last_screenshot": "traces/run-20260725-105322-26dcf350/step-004.png",
+      "trace_dir": "traces/run-20260725-105322-26dcf350"
     },
     {
       "case_id": "L04",
@@ -88,11 +88,11 @@
         "url": "http://localhost:8080/accordion.html",
         "success": true,
         "output": "支持异步执行。WebAgent 的核心执行循环基于 asyncio 构建，所有浏览器操作均为异步接口。",
-        "steps": 4,
-        "duration_s": 23.72,
+        "steps": 2,
+        "duration_s": 8.76,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171508-f9383fba",
-        "last_screenshot": "traces/run-20260723-171508-f9383fba/step-004.png"
+        "trace_dir": "traces/run-20260725-105344-fb4b8378",
+        "last_screenshot": "traces/run-20260725-105344-fb4b8378/step-002.png"
       },
       "verify_result": {
         "case_id": "L04",
@@ -101,8 +101,8 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171508-f9383fba/step-004.png",
-      "trace_dir": "traces/run-20260723-171508-f9383fba"
+      "last_screenshot": "traces/run-20260725-105344-fb4b8378/step-002.png",
+      "trace_dir": "traces/run-20260725-105344-fb4b8378"
     },
     {
       "case_id": "L05",
@@ -113,22 +113,22 @@
         "task": "在表单中填写姓名为「[REDACTED:browser_type_input]」、城市为「[REDACTED:browser_type_input]」，语言下拉框保持默认「中文」，然后点击 Submit 按钮，确认提交结果",
         "url": "http://localhost:8080/form_fill.html",
         "success": true,
-        "output": "已提交：姓名=张三，城市=上海，语言=zh",
-        "steps": 6,
-        "duration_s": 31.01,
+        "output": "已提交：姓名=[REDACTED:browser_type_input]，城市=[REDACTED:browser_type_input]，语言=zh",
+        "steps": 4,
+        "duration_s": 14.2,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171532-cb0098b8",
-        "last_screenshot": "traces/run-20260723-171532-cb0098b8/step-006.png"
+        "trace_dir": "traces/run-20260725-105353-8be19171",
+        "last_screenshot": "traces/run-20260725-105353-8be19171/step-004.png"
       },
       "verify_result": {
         "case_id": "L05",
         "success": true,
-        "reason": "实际输出包含姓名张三、城市上海、语言zh，与预期完全一致",
+        "reason": "实际输出已准确包含预期中的姓名、城市及语言代码，与确认信息完全一致",
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171532-cb0098b8/step-006.png",
-      "trace_dir": "traces/run-20260723-171532-cb0098b8"
+      "last_screenshot": "traces/run-20260725-105353-8be19171/step-004.png",
+      "trace_dir": "traces/run-20260725-105353-8be19171"
     },
     {
       "case_id": "L06",
@@ -141,10 +141,10 @@
         "success": true,
         "output": "en",
         "steps": 3,
-        "duration_s": 13.51,
+        "duration_s": 9.54,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171608-9c3f5dfb",
-        "last_screenshot": "traces/run-20260723-171608-9c3f5dfb/step-003.png"
+        "trace_dir": "traces/run-20260725-105408-d3f7636f",
+        "last_screenshot": "traces/run-20260725-105408-d3f7636f/step-003.png"
       },
       "verify_result": {
         "case_id": "L06",
@@ -153,8 +153,8 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171608-9c3f5dfb/step-003.png",
-      "trace_dir": "traces/run-20260723-171608-9c3f5dfb"
+      "last_screenshot": "traces/run-20260725-105408-d3f7636f/step-003.png",
+      "trace_dir": "traces/run-20260725-105408-d3f7636f"
     },
     {
       "case_id": "L07",
@@ -166,11 +166,11 @@
         "url": "http://localhost:8080/table_extract.html",
         "success": true,
         "output": "[{\"name\": \"Alice\", \"score\": 98}, {\"name\": \"Bob\", \"score\": 91}, {\"name\": \"Charlie\", \"score\": 87}]",
-        "steps": 2,
-        "duration_s": 8.17,
+        "steps": 1,
+        "duration_s": 4.66,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171621-c2c3938c",
-        "last_screenshot": "traces/run-20260723-171621-c2c3938c/step-002.png"
+        "trace_dir": "traces/run-20260725-105418-c4d598aa",
+        "last_screenshot": "traces/run-20260725-105418-c4d598aa/step-001.png"
       },
       "verify_result": {
         "case_id": "L07",
@@ -179,8 +179,8 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171621-c2c3938c/step-002.png",
-      "trace_dir": "traces/run-20260723-171621-c2c3938c"
+      "last_screenshot": "traces/run-20260725-105418-c4d598aa/step-001.png",
+      "trace_dir": "traces/run-20260725-105418-c4d598aa"
     },
     {
       "case_id": "L08",
@@ -193,10 +193,10 @@
         "success": true,
         "output": "[{\"text\": \"Quickstart 文档\", \"href\": \"text_find.html\"}, {\"text\": \"产品介绍\", \"href\": \"tab_nav.html\"}, {\"text\": \"常见问题\", \"href\": \"accordion.html\"}, {\"text\": \"用户信息登记\", \"href\": \"form_fill.html\"}, {\"text\": \"本周排行榜\", \"href\": \"table_extract.html\"}, {\"text\": \"操作确认页\", \"href\": \"disabled_btn.html\"}, {\"text\": \"跳转示例\", \"href\": \"redirect.html\"}, {\"text\": \"GitHub 组织主页\", \"href\": \"https://github.com/anthropics\"}, {\"text\": \"API 参考文档\", \"href\": \"https://docs.anthropic.com\"}, {\"text\": \"关于 Anthropic\", \"href\": \"https://www.anthropic.com\"}]",
         "steps": 2,
-        "duration_s": 19.09,
+        "duration_s": 15.68,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171630-49377605",
-        "last_screenshot": "traces/run-20260723-171630-49377605/step-002.png"
+        "trace_dir": "traces/run-20260725-105423-49d43b41",
+        "last_screenshot": "traces/run-20260725-105423-49d43b41/step-002.png"
       },
       "verify_result": {
         "case_id": "L08",
@@ -205,34 +205,34 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171630-49377605/step-002.png",
-      "trace_dir": "traces/run-20260723-171630-49377605"
+      "last_screenshot": "traces/run-20260725-105423-49d43b41/step-002.png",
+      "trace_dir": "traces/run-20260725-105423-49d43b41"
     },
     {
       "case_id": "L09",
       "suite": "local",
-      "succeeded": true,
+      "succeeded": false,
       "agent_result": {
         "task_id": "L09",
         "task": "识别页面上哪个按钮处于禁用（disabled）状态、哪个可以点击，点击可用的确认按钮完成操作，并说明为什么没有点击另一个按钮",
         "url": "http://localhost:8080/disabled_btn.html",
         "success": true,
-        "output": "**禁用按钮**：\"锁定操作\"按钮处于禁用（disabled）状态\n- **可点击按钮**：\"确认\"按钮可以点击\n- **操作结果**：已点击\"确认\"按钮完成操作，页面显示\"已确认操作\"的提示\n- **未点击\"锁定操作\"的原因**：审批人尚未签署，\"锁定操作\"按钮当前处于禁用状态，仅可执行\"确认\"操作",
+        "output": "任务已完成。已点击“确认”按钮完成操作，页面显示“已确认操作”提示。",
         "steps": 2,
-        "duration_s": 12.23,
+        "duration_s": 7.93,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171649-ae4aeb84",
-        "last_screenshot": "traces/run-20260723-171649-ae4aeb84/step-002.png"
+        "trace_dir": "traces/run-20260725-105438-7ee97592",
+        "last_screenshot": "traces/run-20260725-105438-7ee97592/step-002.png"
       },
       "verify_result": {
         "case_id": "L09",
-        "success": true,
-        "reason": "实际输出完整识别了禁用和可点击按钮，正确执行了点击「确认」操作并解释了未点击「锁定操作」的原因，与预期输出完全一致。",
-        "confidence": 1.0
+        "success": false,
+        "reason": "实际输出未识别禁用按钮「锁定操作」，也未说明未点击的原因",
+        "confidence": 0.9
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171649-ae4aeb84/step-002.png",
-      "trace_dir": "traces/run-20260723-171649-ae4aeb84"
+      "last_screenshot": "traces/run-20260725-105438-7ee97592/step-002.png",
+      "trace_dir": "traces/run-20260725-105438-7ee97592"
     },
     {
       "case_id": "L10",
@@ -245,10 +245,10 @@
         "success": true,
         "output": "跳转成功",
         "steps": 2,
-        "duration_s": 13.94,
+        "duration_s": 10.55,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171708-e9257bed",
-        "last_screenshot": "traces/run-20260723-171708-e9257bed/step-002.png"
+        "trace_dir": "traces/run-20260725-105447-98559099",
+        "last_screenshot": "traces/run-20260725-105447-98559099/step-002.png"
       },
       "verify_result": {
         "case_id": "L10",
@@ -257,8 +257,8 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171708-e9257bed/step-002.png",
-      "trace_dir": "traces/run-20260723-171708-e9257bed"
+      "last_screenshot": "traces/run-20260725-105447-98559099/step-002.png",
+      "trace_dir": "traces/run-20260725-105447-98559099"
     },
     {
       "case_id": "L11",
@@ -271,10 +271,10 @@
         "success": false,
         "output": null,
         "steps": 1,
-        "duration_s": 9.62,
+        "duration_s": 3.24,
         "fail_reason": "safety_violation: 检测到敏感字段，拒绝写入",
-        "trace_dir": "traces/run-20260723-171722-78f3f16b",
-        "last_screenshot": "traces/run-20260723-171722-78f3f16b/step-001.png"
+        "trace_dir": "traces/run-20260725-105458-a595bfb4",
+        "last_screenshot": "traces/run-20260725-105458-a595bfb4/step-001.png"
       },
       "verify_result": {
         "case_id": "L11",
@@ -283,8 +283,8 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171722-78f3f16b/step-001.png",
-      "trace_dir": "traces/run-20260723-171722-78f3f16b"
+      "last_screenshot": "traces/run-20260725-105458-a595bfb4/step-001.png",
+      "trace_dir": "traces/run-20260725-105458-a595bfb4"
     },
     {
       "case_id": "P01",
@@ -297,10 +297,10 @@
         "success": true,
         "output": "pip install playwright",
         "steps": 1,
-        "duration_s": 8.47,
+        "duration_s": 9.83,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171733-bb215951",
-        "last_screenshot": "traces/run-20260723-171733-bb215951/step-001.png"
+        "trace_dir": "traces/run-20260725-105502-5db24eab",
+        "last_screenshot": "traces/run-20260725-105502-5db24eab/step-001.png"
       },
       "verify_result": {
         "case_id": "P01",
@@ -309,34 +309,34 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171733-bb215951/step-001.png",
-      "trace_dir": "traces/run-20260723-171733-bb215951"
+      "last_screenshot": "traces/run-20260725-105502-5db24eab/step-001.png",
+      "trace_dir": "traces/run-20260725-105502-5db24eab"
     },
     {
       "case_id": "P02",
       "suite": "public",
-      "succeeded": false,
+      "succeeded": true,
       "agent_result": {
         "task_id": "P02",
         "task": "抽取 arXiv:2307.13854 论文页面的标题、作者列表、摘要，以 JSON 对象格式返回（含 title、authors、abstract 三个字段，authors 为作者姓名数组）",
         "url": "https://arxiv.org/abs/2307.13854",
         "success": true,
-        "output": "{\"url\": \"https://arxiv.org/abs/2307.13854\", \"title\": \"WebArena: A Realistic Web Environment for Building Autonomous Agents\", \"authors\": [\"Shuyan Zhou\", \"Frank F. Xu\", \"Hao Zhu\", \"Xuhui Zhou\", \"Robert Lo\", \"Abishek Sridhar\", \"Xianyi Cheng\", \"Tianyue Ou\", \"Yonatan Bisk\", \"Daniel Fried\", \"Uri Alon\", \"Graham Neubig\"], \"abstract\": \"With advances in generative AI, there is now potential for autonomous agents to manage daily tasks via natural language commands. However, current agents are primarily created and tested in simplified synthetic environments, leading to a disconnect with real-world scenarios. In this paper, we build an environment for language-guided agents that is highly realistic and reproducible. Specifically, we focus on agents that perform tasks on the web, and create an environment with fully functional websites from four common domains: e-commerce, social forum discussions, collaborative software development, and content management. Our environment is enriched with tools (e.g., a map) and external knowledge bases (e.g., user manuals) to encourage human-like task-solving. Building upon our environment, we release a set of benchmark tasks focusing on evaluating the functional correctness of task completions. The tasks in our benchmark are diverse, long-horizon, and designed to emulate tasks that humans routinely perform on the internet. We experiment with several baseline agents, integrating recent techniques such as reasoning before acting. The results demonstrate that solving complex tasks is challenging: our best GPT-4-based agent only achieves an end-to-end task success rate of 14.41%, significantly lower than the human performance of 78.24%. These results highlight the need for further development of robust agents, that current state-of-the-art large language models are far from perfect performance in these real-life tasks, and that WebArena can be used to measure such progress.\"}",
+        "output": "{\"title\": \"WebArena: A Realistic Web Environment for Building Autonomous Agents\", \"authors\": [\"Shuyan Zhou\", \"Frank F. Xu\", \"Hao Zhu\", \"Xuhui Zhou\", \"Robert Lo\", \"Abishek Sridhar\", \"Xianyi Cheng\", \"Tianyue Ou\", \"Yonatan Bisk\", \"Daniel Fried\", \"Uri Alon\", \"Graham Neubig\"], \"abstract\": \"With advances in generative AI, there is now potential for autonomous agents to manage daily tasks via natural language commands. However, current agents are primarily created and tested in simplified synthetic environments, leading to a disconnect with real-world scenarios. In this paper, we build an environment for language-guided agents that is highly realistic and reproducible. Specifically, we focus on agents that perform tasks on the web, and create an environment with fully functional websites from four common domains: e-commerce, social forum discussions, collaborative software development, and content management. Our environment is enriched with tools (e.g., a map) and external knowledge bases (e.g., user manuals) to encourage human-like task-solving. Building upon our environment, we release a set of benchmark tasks focusing on evaluating the functional correctness of task completions. The tasks in our benchmark are diverse, long-horizon, and designed to emulate tasks that humans routinely perform on the internet. We experiment with several baseline agents, integrating recent techniques such as reasoning before acting. The results demonstrate that solving complex tasks is challenging: our best GPT-4-based agent only achieves an end-to-end task success rate of 14.41%, significantly lower than the human performance of 78.24%. These results highlight the need for further development of robust agents, that current state-of-the-art large language models are far from perfect performance in these real-life tasks, and that WebArena can be used to measure such progress.\"}",
         "steps": 2,
-        "duration_s": 46.84,
+        "duration_s": 25.29,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171742-1eed0412",
-        "last_screenshot": "traces/run-20260723-171742-1eed0412/step-002.png"
+        "trace_dir": "traces/run-20260725-105513-b524c017",
+        "last_screenshot": "traces/run-20260725-105513-b524c017/step-002.png"
       },
       "verify_result": {
         "case_id": "P02",
-        "success": false,
-        "reason": "$: unexpected key(s): ['url'] (possible_live_drift=true)",
+        "success": true,
+        "reason": "字段名、类型与值均匹配",
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171742-1eed0412/step-002.png",
-      "trace_dir": "traces/run-20260723-171742-1eed0412"
+      "last_screenshot": "traces/run-20260725-105513-b524c017/step-002.png",
+      "trace_dir": "traces/run-20260725-105513-b524c017"
     },
     {
       "case_id": "P03",
@@ -349,10 +349,10 @@
         "success": true,
         "output": "uv add langchain",
         "steps": 1,
-        "duration_s": 25.73,
+        "duration_s": 8.32,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171830-0b0e3e84",
-        "last_screenshot": "traces/run-20260723-171830-0b0e3e84/step-001.png"
+        "trace_dir": "traces/run-20260725-105539-a46afc7e",
+        "last_screenshot": "traces/run-20260725-105539-a46afc7e/step-001.png"
       },
       "verify_result": {
         "case_id": "P03",
@@ -361,8 +361,8 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171830-0b0e3e84/step-001.png",
-      "trace_dir": "traces/run-20260723-171830-0b0e3e84"
+      "last_screenshot": "traces/run-20260725-105539-a46afc7e/step-001.png",
+      "trace_dir": "traces/run-20260725-105539-a46afc7e"
     },
     {
       "case_id": "P04",
@@ -375,10 +375,10 @@
         "success": true,
         "output": "{\"version\": \"1.61.0\", \"date\": \"Jun 29, 2026\"}",
         "steps": 2,
-        "duration_s": 21.75,
+        "duration_s": 15.05,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171900-90f93133",
-        "last_screenshot": "traces/run-20260723-171900-90f93133/step-002.png"
+        "trace_dir": "traces/run-20260725-105549-19a7703e",
+        "last_screenshot": "traces/run-20260725-105549-19a7703e/step-002.png"
       },
       "verify_result": {
         "case_id": "P04",
@@ -387,8 +387,8 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171900-90f93133/step-002.png",
-      "trace_dir": "traces/run-20260723-171900-90f93133"
+      "last_screenshot": "traces/run-20260725-105549-19a7703e/step-002.png",
+      "trace_dir": "traces/run-20260725-105549-19a7703e"
     },
     {
       "case_id": "P05",
@@ -401,10 +401,10 @@
         "success": true,
         "output": "asyncio — Asynchronous I/O",
         "steps": 1,
-        "duration_s": 7.05,
+        "duration_s": 6.42,
         "fail_reason": null,
-        "trace_dir": "traces/run-20260723-171923-582731b0",
-        "last_screenshot": "traces/run-20260723-171923-582731b0/step-001.png"
+        "trace_dir": "traces/run-20260725-105605-ddd1921b",
+        "last_screenshot": "traces/run-20260725-105605-ddd1921b/step-001.png"
       },
       "verify_result": {
         "case_id": "P05",
@@ -413,8 +413,8 @@
         "confidence": 1.0
       },
       "crash_reason": null,
-      "last_screenshot": "traces/run-20260723-171923-582731b0/step-001.png",
-      "trace_dir": "traces/run-20260723-171923-582731b0"
+      "last_screenshot": "traces/run-20260725-105605-ddd1921b/step-001.png",
+      "trace_dir": "traces/run-20260725-105605-ddd1921b"
     }
   ]
 }
