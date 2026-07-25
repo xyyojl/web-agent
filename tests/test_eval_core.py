@@ -217,7 +217,7 @@ async def test_verifier_exception_after_real_type_redacts_logs_and_all_persisten
     assert f"case {case['id']} 执行时发生未预期异常: RuntimeError" in caplog.text
 
     summary_path = str(tmp_path / "eval_summary.md")
-    eval_artifact_dir = str(tmp_path / "eval-artifact")
+    eval_artifact_dir = str(tmp_path / "eval-20260725")
     ablation_results_path = str(tmp_path / "ablation_results.json")
     ablation_artifact_dir = str(tmp_path / "ablation-artifact")
     with patch("eval.run_eval.run_one_case", new_callable=AsyncMock, return_value=outcome), \
