@@ -48,10 +48,8 @@ test-results/
 traces/
 eval/eval_summary.md
 eval/ablation_results.json
-# artifact 目录可提交（可复核证据），不忽略。
+# artifact 目录不设忽略规则，可作为可复核证据提交。
 # Eval 使用 eval-<YYYYMMDD>/；消融 artifact 沿用其独立命名约定。
-!eval/artifacts/
-!eval/artifacts/**
 
 # .DS_Store 仍需忽略（不受上面白名单影响）
 eval/artifacts/**/.DS_Store
