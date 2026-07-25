@@ -237,6 +237,8 @@ uv run python eval/run_ablation.py --suite local \
 >
 > **模型快照说明**：`model` 字段记录的是供应商别名，供应商可能对别名指向的底层模型做未公示更新，历史 artifact 的可复现性受此限制（详见 artifact 中的 `model_pinning_caveat` 字段）。
 
+当前消融结论仅以 [ablation-20260725 artifact](eval/artifacts/ablation-20260725/ablation_results.json) 为准：在 L01–L10 的每组 30 条纳入 runs 中，DOM-only 与 DOM+Vision 均为 30/30；平均步数分别为 2.167 与 2.233，未显示 Vision 的稳定执行效率优势。详见 [消融报告](eval/ablation_report.md)。
+
 ### Trace 格式说明（trace_schema_version=2）
 
 每步以一行 JSON 追加写入 `trace.jsonl`，包含以下字段：
