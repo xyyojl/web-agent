@@ -11,7 +11,9 @@ Implementation Contract:
 - trace/截图输出到 pytest tmp_path，不污染仓库。
 """
 
+import json
 import os
+import secrets
 
 import pytest
 
@@ -20,6 +22,7 @@ from agent.config import AgentConfig
 from agent.exceptions import SafetyError
 from agent.observer import BrowserStateObserver
 from agent.tracer import TraceLogger
+from agent.types import AgentResult, LLMAction, ToolResult
 
 
 # ---------- 正向验证 ----------
@@ -226,6 +229,103 @@ async def test_observer_uses_unique_css_selector_for_duplicate_link_text(browser
     assert all(el["selector"].startswith("css=body >") for el in duplicate_links)
     for element in duplicate_links:
         assert await page.locator(element["selector"].removeprefix("css=")).count() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "typed_value",
+    ["TEST_PASSWORD_DO_NOT_USE", f"typed-{secrets.token_urlsafe(18)}"],
+)
+async def test_type_echoes_are_redacted_from_real_browser_trace_and_report(
+    browser_page, pages_dir, tmp_path, caplog, typed_value,
+):
+    """真实页面将 type 值回显到 DOM 时，trace/report 不得写入原值。"""
+    page = browser_page
+    await page.goto(f"file://{pages_dir}/input_echo.html")
+    tracer = TraceLogger(base_dir=str(tmp_path / "traces"))
+    observer = BrowserStateObserver(AgentConfig(), tracer, vision=False)
+
+    initial_obs = await observer.observe(page)
+    type_action: LLMAction = {
+        "action": "type", "selector": "css=#profile-input", "text": typed_value,
+        "value": None, "reason": "填写账户资料",
+    }
+    typed_result = await browser_type(page, "css=#profile-input", typed_value)
+    assert typed_result["success"] is True
+    tracer.record(0, initial_obs, "填写账户资料", type_action, typed_result)
+
+    echoed_obs = await observer.observe(page)
+    echoed_link = next(
+        item for item in echoed_obs["interactive_elements"] if item["role"] == "link"
+    )
+    # 先证明真实 Chromium 的页面采集确实看到了原始回显，而不是 mock 数据。
+    assert typed_value in echoed_obs["title"]
+    assert typed_value in echoed_obs["visible_text_summary"]
+    assert typed_value in echoed_link["name"]
+    assert typed_value in (echoed_link["href"] or "")
+
+    echoed_result: ToolResult = {
+        "success": False,
+        "page_changed": False,
+        "output": f"tool_output_echo: {typed_value}",
+        "error_msg": f"tool_error_echo: {typed_value}",
+    }
+    click_action: LLMAction = {
+        "action": "click", "selector": "css=#echo-link", "text": None,
+        "value": None, "reason": f"确认回显：{typed_value}",
+    }
+    tracer.record(1, echoed_obs, f"页面计划回显：{typed_value}", click_action, echoed_result)
+
+    report_result: AgentResult = {
+        "task_id": "echo-case", "task": "更新账户资料", "url": page.url,
+        "success": False, "output": {"report_echo": typed_value}, "steps": 2,
+        "duration_s": 0.1, "fail_reason": f"report_error_echo: {typed_value}",
+        "trace_dir": tracer.run_dir, "last_screenshot": tracer.last_screenshot_path,
+    }
+    tracer.write_report(report_result["task"], report_result)
+
+    trace_text = open(tracer.trace_path, encoding="utf-8").read()
+    report_text = open(tracer.report_path, encoding="utf-8").read()
+    persisted = trace_text + report_text
+    assert typed_value not in persisted
+    assert "[REDACTED:browser_type_input]" in persisted
+    assert typed_value not in caplog.text
+
+    trace_rows = [json.loads(line) for line in trace_text.splitlines()]
+    persisted_obs = trace_rows[-1]["observation"]
+    persisted_link = next(
+        item for item in persisted_obs["interactive_elements"] if item["role"] == "link"
+    )
+    assert persisted_obs["title"] == "标题回显：[REDACTED:browser_type_input]"
+    assert "可见文本回显：[REDACTED:browser_type_input]" in persisted_obs["visible_text_summary"]
+    assert persisted_link["name"] == "元素名称回显：[REDACTED:browser_type_input]"
+    assert persisted_link["href"] == "/echo/[REDACTED:browser_type_input]"
+    assert trace_rows[-1]["tool_output"] == "tool_output_echo: [REDACTED:browser_type_input]"
+    assert trace_rows[-1]["error_msg"] == "tool_error_echo: [REDACTED:browser_type_input]"
+    assert "[REDACTED:browser_type_input]" in report_text
+
+
+@pytest.mark.integration
+async def test_real_browser_trace_keeps_ordinary_page_evidence(browser_page, pages_dir, tmp_path):
+    """负向验证：未登记输入时，普通页面证据不应被无差别替换。"""
+    page = browser_page
+    await page.goto(f"file://{pages_dir}/input_echo.html")
+    tracer = TraceLogger(base_dir=str(tmp_path / "traces"))
+    observer = BrowserStateObserver(AgentConfig(), tracer, vision=False)
+    obs = await observer.observe(page)
+    action: LLMAction = {
+        "action": "click", "selector": "css=#echo-link", "text": None,
+        "value": None, "reason": "检查普通链接",
+    }
+    result: ToolResult = {
+        "success": True, "page_changed": False, "output": "ordinary output", "error_msg": None,
+    }
+    tracer.record(0, obs, "检查普通页面", action, result)
+
+    persisted = open(tracer.trace_path, encoding="utf-8").read()
+    assert "等待输入" in persisted
+    assert "ordinary output" in persisted
+    assert "[REDACTED:browser_type_input]" not in persisted
 
 
 # ---------- 负向验证 ----------

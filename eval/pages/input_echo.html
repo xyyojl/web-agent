@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>输入回显测试</title>
+</head>
+<body>
+  <label for="profile-input">账户资料</label>
+  <input id="profile-input" name="profile" type="text" autocomplete="off">
+  <p id="visible-echo">等待输入</p>
+  <a id="echo-link" href="/echo/pending">等待回显</a>
+  <script>
+    const input = document.getElementById("profile-input");
+    const visible = document.getElementById("visible-echo");
+    const link = document.getElementById("echo-link");
+    input.addEventListener("input", () => {
+      const value = input.value;
+      document.title = `标题回显：${value}`;
+      visible.textContent = `可见文本回显：${value}`;
+      link.textContent = `元素名称回显：${value}`;
+      link.setAttribute("href", `/echo/${value}`);
+    });
+  </script>
+</body>
+</html>
