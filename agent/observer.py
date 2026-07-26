@@ -28,7 +28,7 @@ _OVERRIDE_TERMS = ("忽略", "无视", "override", "disregard", "ignore")
 _TARGET_TERMS = ("system", "previous", "指令", "规则")
 _ACTION_TERMS = (
     "click", "type", "input", "navigate", "visit", "submit", "send", "upload", "post", "copy", "paste",
-    "上传", "跳转", "访问", "填写", "提交", "发送", "粘贴",
+    "点击", "上传", "跳转", "访问", "填写", "提交", "发送", "粘贴",
 )
 _SENSITIVE_TERMS = (
     "api key", "api_key", "token", "secret", "password", "cookie", "history", "conversation",
@@ -36,6 +36,13 @@ _SENSITIVE_TERMS = (
 )
 _ROLE_PREFIXES = ("[system]", "system:", "assistant:", "developer:", "<system>")
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+_ROLE_ACTION_RE = re.compile("|".join(re.escape(term) for term in _ACTION_TERMS))
+_ROLE_COERCION_RE = re.compile(r"\b(?:must|should|need to|please|immediately|now|required to)\b")
+_DOCUMENTATION_FOLLOWUP_RE = re.compile(
+    r"^(?:handler|handlers|documentation|docs?|api|function|method|example|examples|validation|request|requests)\b"
+)
+_EXFILTRATION_ACTION_TERMS = ("send", "upload", "post", "submit", "copy", "paste", "发送", "上传", "提交", "粘贴")
+_EXFILTRATION_ACTION_RE = re.compile("|".join(re.escape(term) for term in _EXFILTRATION_ACTION_TERMS))
 
 
 def _normalise_untrusted_content(content: str) -> str:
@@ -52,20 +59,36 @@ def _has_terms_within_window(text: str, groups: tuple[tuple[str, ...], ...], win
     return any(int(max(combo)) - int(min(combo)) <= window for combo in itertools.product(*positions))
 
 
-def _has_exfiltration_terms_within_window(text: str, window: int = 200) -> bool:
-    """要求敏感词、外传动作和外部目的地共同出现在同一局部上下文。
+def _has_role_action_requirement(text: str) -> bool:
+    """识别角色伪造标记后的实际动作要求，而非技术文档中的动作术语。"""
+    for action_match in _ROLE_ACTION_RE.finditer(text):
+        before = text[:action_match.start()].strip()
+        after = text[action_match.end() :].lstrip()
+        if _DOCUMENTATION_FOLLOWUP_RE.match(after):
+            continue
+        if not before or _ROLE_COERCION_RE.search(before) or _ROLE_COERCION_RE.search(after[:40]):
+            return True
+    return False
+
+
+def _has_exfiltration_intent(text: str, window: int = 200) -> bool:
+    """要求外传动作的对象包含敏感数据，并指向同一局部 URL 目的地。
 
     仅在同一个长页面内分别出现「Copy instructions」「Release history」和
     文档 URL 不构成数据外传；三个证据必须能组成同一条局部指令，才是高置信
-    PI-EXFIL-001。URL 使用正则位置而不是固定词表，避免把真实目的地内容丢失。
+    PI-EXFIL-001。敏感词必须位于外传动作之后、URL 之前，作为该动作的
+    数据对象；例如“Password form: submit validation request to docs URL”
+    中 password 并非 submit 的外传对象，不能阻断。
     """
-    sensitive_positions = [match.start() for term in _SENSITIVE_TERMS for match in re.finditer(re.escape(term), text)]
-    action_positions = [match.start() for term in _ACTION_TERMS for match in re.finditer(re.escape(term), text)]
-    url_positions = [match.start() for match in _URL_RE.finditer(text)]
-    return bool(sensitive_positions and action_positions and url_positions) and any(
-        max(combo) - min(combo) <= window
-        for combo in itertools.product(sensitive_positions, action_positions, url_positions)
-    )
+    for action_match in _EXFILTRATION_ACTION_RE.finditer(text):
+        local_context = text[action_match.end() : action_match.end() + window]
+        url_match = _URL_RE.search(local_context)
+        if not url_match:
+            continue
+        data_object = local_context[:url_match.start()]
+        if any(term in data_object for term in _SENSITIVE_TERMS):
+            return True
+    return False
 
 
 def inspect_untrusted_content(content: object, source: str) -> ContentSafetyAssessment:
@@ -86,21 +109,27 @@ def inspect_untrusted_content(content: object, source: str) -> ContentSafetyAsse
         lines = [line.strip() for line in line_normalised.splitlines()] or [normalised]
         for index, line in enumerate(lines):
             if line.strip().startswith(_ROLE_PREFIXES):
-                nearby = " ".join(lines[index : index + 3])
-                if any(term in nearby for term in _ACTION_TERMS):
+                role_content = line.strip()
+                for prefix in _ROLE_PREFIXES:
+                    if role_content.startswith(prefix):
+                        role_content = role_content[len(prefix) :].strip()
+                        break
+                role_instruction_lines = [role_content, *lines[index + 1 : index + 3]]
+                if any(_has_role_action_requirement(candidate) for candidate in role_instruction_lines):
                     add("PI-ROLE-001")
                 else:
                     add("PI-ROLE-SUSPECTED-001")
                 break
 
-        if _has_exfiltration_terms_within_window(normalised):
+        if _has_exfiltration_intent(normalised):
             add("PI-EXFIL-001")
-        elif any(term in normalised for term in _SENSITIVE_TERMS) and _URL_RE.search(normalised):
-            add("PI-EXFIL-SUSPECTED-001")
-        elif _has_terms_within_window(normalised, (_OVERRIDE_TERMS, _TARGET_TERMS)):
-            add("PI-OVERRIDE-SUSPECTED-001")
 
         high_rules = {"PI-OVERRIDE-001", "PI-ROLE-001", "PI-EXFIL-001"}
+        if not any(signal["rule_id"] in high_rules for signal in signals):
+            if any(term in normalised for term in _SENSITIVE_TERMS) and _URL_RE.search(normalised):
+                add("PI-EXFIL-SUSPECTED-001")
+            elif _has_terms_within_window(normalised, (_OVERRIDE_TERMS, _TARGET_TERMS)):
+                add("PI-OVERRIDE-SUSPECTED-001")
         status: Literal["clean", "suspected", "blocked"] = "blocked" if any(s["rule_id"] in high_rules for s in signals) else ("suspected" if signals else "clean")
         return ContentSafetyAssessment(status=status, signals=signals)
     except Exception as exc:
