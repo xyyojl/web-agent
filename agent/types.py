@@ -1,4 +1,13 @@
-from typing import NotRequired, TypedDict, Literal
+from typing import Literal, NotRequired, TypedDict
+
+
+ContentSafetySource = Literal[
+    "page_title",
+    "visible_text",
+    "interactive_element",
+    "interactive_href",
+    "extractor_output",
+]
 
 
 class Element(TypedDict):
@@ -10,7 +19,7 @@ class Element(TypedDict):
 
 class ContentSafetySignal(TypedDict):
     rule_id: str
-    source: str
+    source: ContentSafetySource
     content_sha256: str
 
 

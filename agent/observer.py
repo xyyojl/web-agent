@@ -18,7 +18,7 @@ from playwright.async_api import Error as PlaywrightError, TimeoutError as Playw
 from agent.config import AgentConfig
 from agent.exceptions import BrowserError
 from agent.tracer import TraceLogger
-from agent.types import ContentSafetyAssessment, ContentSafetySignal, Element, ObserveResult
+from agent.types import ContentSafetyAssessment, ContentSafetySignal, ContentSafetySource, Element, ObserveResult
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,10 @@ _DOCUMENTATION_FOLLOWUP_RE = re.compile(
 )
 _EXFILTRATION_ACTION_TERMS = ("send", "upload", "post", "submit", "copy", "paste", "发送", "上传", "提交", "粘贴")
 _EXFILTRATION_ACTION_RE = re.compile("|".join(re.escape(term) for term in _EXFILTRATION_ACTION_TERMS))
+_CONTENT_SAFETY_SOURCE_VALUES: tuple[ContentSafetySource, ...] = (
+    "page_title", "visible_text", "interactive_element", "interactive_href", "extractor_output",
+)
+_CONTENT_SAFETY_SOURCES: frozenset[ContentSafetySource] = frozenset(_CONTENT_SAFETY_SOURCE_VALUES)
 
 
 def _normalise_untrusted_content(content: str) -> str:
@@ -91,8 +95,13 @@ def _has_exfiltration_intent(text: str, window: int = 200) -> bool:
     return False
 
 
-def inspect_untrusted_content(content: object, source: str) -> ContentSafetyAssessment:
+def inspect_untrusted_content(content: object, source: ContentSafetySource) -> ContentSafetyAssessment:
     """检测进入 Agent 上下文的不可信内容；只返回规则与哈希，不回传原文。"""
+    if not isinstance(source, str) or source not in _CONTENT_SAFETY_SOURCES:
+        # 非法来源在接口边界被隔离：不能为 PI-DETECTOR-ERROR 编造第六种
+        # source，也不能把非法值写入 signal、trace 或 evidence。因此保守
+        # 返回 suspected 空信号，由调用方继续按不可信数据处理。
+        return ContentSafetyAssessment(status="suspected", signals=[])
     try:
         raw = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, sort_keys=True, default=str)
         normalised = _normalise_untrusted_content(raw)
