@@ -22,7 +22,7 @@ from agent.observer import BrowserStateObserver, inspect_untrusted_content
 from agent.planner import WebPlanner
 from agent.prompts import format_untrusted_page_content
 from agent.tracer import TraceLogger
-from agent.types import AgentResult, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
+from agent.types import AgentResult, ConfirmedStepFact, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +93,17 @@ def _summarize_result(action: LLMAction, result: ToolResult) -> str:
 _STRUCTURAL_PREFIX_RE = re.compile(r"^(?:#{1,6}\s+|-\s+|\[按钮]\s*)")
 _STRICT_RAW_OUTPUT_RE = re.compile(r"原样返回|只输出|只含|仅返回|only\s+return", re.IGNORECASE)
 _HINT_LINE_RE = re.compile(r"^\[提示]\s*(.+?)\s*$", re.MULTILINE)
+_EXPLANATORY_TASK_RE = re.compile(r"说明原因|解释|为什么|为何|未执行|未点击|原因|explain|why", re.IGNORECASE)
+_STRUCTURED_OUTPUT_TASK_RE = re.compile(r"json|数组|列表|字段|结构化|schema", re.IGNORECASE)
+_SENSITIVE_FACT_MARKER_RE = re.compile(r"token|secret|password|passwd|密码|口令|凭据", re.IGNORECASE)
+_DISABLED_WITH_REASON_RE = re.compile(
+    r"(?P<reason>[^。\n，,]{1,80})[，,]\s*[\"“]?(?P<button>[\w\u4e00-\u9fff -]{1,40})[\"”]?\s*按钮[^。\n]{0,80}?(?:禁用|disabled)",
+    re.IGNORECASE,
+)
+_DISABLED_BUTTON_RE = re.compile(
+    r"[\"“]?(?P<button>[\w\u4e00-\u9fff -]{1,40})[\"”]?\s*按钮[^。\n]{0,80}?(?:禁用|disabled)",
+    re.IGNORECASE,
+)
 
 
 def _strip_structural_prefix(text: str) -> str:
@@ -178,6 +189,98 @@ def _unique_prompt_output(task: str, obs: ObserveResult) -> str | None:
     return hints[0] if len(hints) == 1 else None
 
 
+def _safe_fact_text(value: str) -> str | None:
+    """只允许短小、无敏感标识的页面片段成为用户可见完成事实。"""
+    normalized = " ".join(value.split()).strip(" \"“”")
+    if not normalized or len(normalized) > 80 or _SENSITIVE_FACT_MARKER_RE.search(normalized):
+        return None
+    return normalized
+
+
+def _disabled_page_fact(observation: str) -> tuple[str | None, str | None]:
+    """提取禁用控件名及紧邻原因，绝不返回整段页面文本。"""
+    for line in observation.splitlines():
+        match = _DISABLED_WITH_REASON_RE.search(line)
+        if match is not None:
+            button = _safe_fact_text(match["button"])
+            reason = _safe_fact_text(match["reason"])
+            if button is not None:
+                return button, reason
+        match = _DISABLED_BUTTON_RE.search(line)
+        if match is not None:
+            button = _safe_fact_text(match["button"])
+            if button is not None:
+                return button, None
+    return None, None
+
+
+def _action_target(obs: ObserveResult, action: LLMAction) -> tuple[str | None, str | None]:
+    """仅从被成功操作的已观察元素中取安全的显示名称。"""
+    selector = action["selector"]
+    if selector is None:
+        return None, None
+    for element in obs["interactive_elements"]:
+        if element["selector"] == selector:
+            return _safe_fact_text(element["name"]), element["role"]
+    return None, None
+
+
+def _confirmed_step_fact(
+    obs: ObserveResult, action: LLMAction, result: ToolResult,
+) -> ConfirmedStepFact | None:
+    """仅保存成功动作及从 clean 页面提取的最小化结构化事实。"""
+    if not result["success"] or action["action"] == "done":
+        return None
+    if inspect_untrusted_content(obs["visible_text_summary"], "visible_text")["status"] != "clean":
+        return None
+    target_name, target_role = _action_target(obs, action)
+    disabled_button, disabled_reason = _disabled_page_fact(obs["visible_text_summary"])
+    fact: ConfirmedStepFact = {
+        "action": action["action"],
+        "target_name": target_name,
+        "target_role": target_role,
+        "disabled_button": disabled_button,
+        "disabled_reason": disabled_reason,
+    }
+    return fact
+
+
+def _complete_done_value(
+    task: str, done_value: str, confirmed_facts: list[ConfirmedStepFact],
+) -> str:
+    """为解释型任务补回此前 Planner 已确认、但最后 done 遗漏的事实。
+
+    严格原文和结构化输出有各自的序列化契约，不能在其外层追加自然语言。
+    其余解释型任务只读取成功动作和最小化结构化页面事实，不解析 history
+    或输出页面摘要，避免失败计划、不可信指令或无关数据扩散到答案。
+    """
+    if (
+        not _EXPLANATORY_TASK_RE.search(task)
+        or _STRICT_RAW_OUTPUT_RE.search(task)
+        or _STRUCTURED_OUTPUT_TASK_RE.search(task)
+    ):
+        return done_value
+
+    fact_lines: list[str] = []
+    for fact in confirmed_facts:
+        if fact["target_name"] is not None and fact["action"] == "click":
+            role = "按钮" if fact["target_role"] == "button" else "元素"
+            line = f"“{fact['target_name']}”{role}可点击且已成功点击。"
+            if line not in done_value and line not in fact_lines:
+                fact_lines.append(line)
+        if fact["disabled_button"] is not None:
+            line = f"“{fact['disabled_button']}”按钮处于禁用状态"
+            if fact["disabled_reason"] is not None:
+                line += f"，未点击原因是{fact['disabled_reason']}"
+            line += "。"
+            if line not in done_value and line not in fact_lines:
+                fact_lines.append(line)
+
+    if not fact_lines:
+        return done_value
+    return f"{done_value}\n此前已确认的依据：{'；'.join(fact_lines)}"
+
+
 class AgentController:
     """编排层：协调 Planner / ActionSelector / PlaywrightExecutor / TraceLogger。"""
 
@@ -239,6 +342,9 @@ class AgentController:
         # 干净数据"。传给 _run_step，供其在真正调用 LLM/浏览器执行 extract
         # 之前做确定性拦截判断。None 表示还没有任何成功的 extract。
         extract_cache: dict[str, object] | None = None
+        # 独立于 LLM history 的结构化事实：仅成功执行的动作和已验证页面
+        # 事实可写入，解释型任务收尾时绝不把失败计划当成事实。
+        confirmed_facts: list[ConfirmedStepFact] = []
 
         try:
             try:
@@ -303,6 +409,24 @@ class AgentController:
                         steps=step + 1,
                         fail_reason=f"unexpected_error: {exc}",
                     )
+
+                if action["action"] == "done" and result["success"]:
+                    done_value = action["value"]
+                    assert done_value is not None
+                    completed_value = _complete_done_value(task, done_value, confirmed_facts)
+                    if completed_value != done_value:
+                        action = LLMAction(
+                            action="done", selector=action["selector"], text=action["text"],
+                            value=completed_value, reason=action["reason"],
+                        )
+                        result = ToolResult(
+                            success=True, page_changed=result["page_changed"],
+                            output=completed_value, error_msg=result["error_msg"],
+                        )
+
+                fact = _confirmed_step_fact(obs, action, result)
+                if fact is not None:
+                    confirmed_facts.append(fact)
 
                 self.tracer.record(step, obs, plan, action, result, content_safety=content_safety)
 

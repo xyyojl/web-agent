@@ -54,6 +54,15 @@ class ToolResult(TypedDict):
     error_msg:    str | None
 
 
+class ConfirmedStepFact(TypedDict):
+    """可进入解释型完成答案的最小化、已验证事实。"""
+    action: str
+    target_name: str | None
+    target_role: str | None
+    disabled_button: str | None
+    disabled_reason: str | None
+
+
 class AgentResult(TypedDict):
     task_id:         str | None
     task:            str
