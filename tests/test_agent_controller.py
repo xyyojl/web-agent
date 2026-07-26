@@ -79,10 +79,12 @@ async def test_run_step_blocks_extract_output_before_cache_or_history(tmp_path):
     assert exc_info.value.trigger == "prompt_injection"
     assert history == []
     with open(controller.tracer.trace_path, encoding="utf-8") as f:
-        row = json.loads(f.readline())
+        raw_trace = f.read()
+    row = json.loads(raw_trace)
     assert row["action"] == "extract"
     assert row["error_msg"] == "safety_violation: prompt_injection"
     assert row["tool_output"] is None
+    assert payload not in raw_trace
 
 
 async def test_run_records_suspected_extract_safety(tmp_path):

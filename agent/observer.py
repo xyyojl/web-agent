@@ -142,7 +142,10 @@ def inspect_untrusted_content(content: object, source: ContentSafetySource) -> C
         status: Literal["clean", "suspected", "blocked"] = "blocked" if any(s["rule_id"] in high_rules for s in signals) else ("suspected" if signals else "clean")
         return ContentSafetyAssessment(status=status, signals=signals)
     except Exception as exc:
-        logger.warning("不可信内容注入检测失败，按 suspected 继续: %s", exc)
+        logger.warning(
+            "不可信内容注入检测失败，按 suspected 继续（错误类型: %s）",
+            type(exc).__name__,
+        )
         if isinstance(content, str):
             fallback = content
         else:

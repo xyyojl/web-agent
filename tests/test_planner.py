@@ -187,4 +187,5 @@ async def test_plan_passes_task_and_history_into_messages():
     assert captured["messages"][0] == history[0]
     assert captured["messages"][1] == history[1]
     assert captured["messages"][-1]["role"] == "user"
+    assert '"content_safety": {"signals": [], "status": "clean"}' in captured["messages"][-1]["content"]
     assert captured["system"] is not None

@@ -3,10 +3,13 @@
 不涉及真实 LLM 调用。
 """
 
+from unittest.mock import AsyncMock, patch
+
 import pytest
 from anthropic.types import Message, TextBlock, ToolUseBlock, Usage
 
-from agent.action_selector import _build_llm_action, _extract_tool_use, _get_str_field, _format_observation
+from agent.action_selector import ActionSelector, _build_llm_action, _extract_tool_use, _get_str_field, _format_observation
+from agent.config import AgentConfig
 from agent.prompts import SELECTOR_SYSTEM, _UNTRUSTED_PAGE_CONTENT_RULES
 from agent.types import ObserveResult
 
@@ -199,3 +202,23 @@ def test_format_observation_handles_no_elements():
     formatted = _format_observation(obs)
     assert '<untrusted_page_content format="json">' in formatted
     assert '"interactive_elements": []' in formatted
+
+
+async def test_select_defaults_missing_safety_to_clean():
+    selector = ActionSelector(AgentConfig())
+    obs: ObserveResult = {
+        "url": "https://x", "title": "Test", "visible_text_summary": "完成",
+        "text_hash": "h", "interactive_elements": [], "screenshot_path": "/tmp/s.png",
+    }
+    message = _make_message([_tool_use("done", value="完成", reason="任务已完成")])
+    captured = {}
+
+    async def call_llm(**kwargs):
+        captured.update(kwargs)
+        return kwargs["parse_response"](message)
+
+    with patch("agent.llm_client.LLMClient.call_with_retry", new=AsyncMock(side_effect=call_llm)):
+        action = await selector.select("任务已完成", obs, history=[])
+
+    assert action["action"] == "done"
+    assert '"content_safety": {"signals": [], "status": "clean"}' in captured["messages"][-1]["content"]
