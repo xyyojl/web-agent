@@ -304,7 +304,7 @@ class AgentController:
                         fail_reason=f"unexpected_error: {exc}",
                     )
 
-                self.tracer.record(step, obs, plan, action, result)
+                self.tracer.record(step, obs, plan, action, result, content_safety=content_safety)
 
                 if baseline_visible_text is None:
                     baseline_visible_text = obs["visible_text_summary"]

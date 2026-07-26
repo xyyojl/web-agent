@@ -148,6 +148,7 @@ class TraceLogger:
         plan: str,
         action: LLMAction,
         result: ToolResult,
+        content_safety: ContentSafetyAssessment | None = None,
     ) -> None:
         """追加写入一行 trace 记录。
 
@@ -186,7 +187,9 @@ class TraceLogger:
             "reason": self._redact(action.get("reason")),
             "screenshot": obs.get("screenshot_path"),
             "duration_ms": duration_ms,
-            "content_safety": obs.get("content_safety", ContentSafetyAssessment(status="clean", signals=[])),
+            "content_safety": content_safety or obs.get(
+                "content_safety", ContentSafetyAssessment(status="clean", signals=[])
+            ),
             # --- DS-Y3 新增字段 ---
             "trace_schema_version": _TRACE_SCHEMA_VERSION,
             "privacy_redaction_version": _PRIVACY_REDACTION_VERSION,

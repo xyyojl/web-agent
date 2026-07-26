@@ -6,11 +6,21 @@ import json
 import hashlib
 
 from agent.tracer import TraceLogger
-from agent.types import AgentResult, LLMAction, ObserveResult, ToolResult
+from agent.types import AgentResult, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
 
 
 def _make_tracer(tmp_path):
     return TraceLogger(base_dir=str(tmp_path))
+
+
+def _extract_trace_inputs(output: str | None, reason: str = "extract") -> tuple[ObserveResult, LLMAction, ToolResult]:
+    obs: ObserveResult = {
+        "url": "https://x", "title": "T", "visible_text_summary": "",
+        "text_hash": "h", "interactive_elements": [], "screenshot_path": "/tmp/s.png",
+    }
+    action: LLMAction = {"action": "extract", "selector": None, "text": None, "value": None, "reason": reason}
+    result: ToolResult = {"success": True, "page_changed": False, "error_msg": None, "output": output}
+    return obs, action, result
 
 
 def test_run_dir_created_on_init(tmp_path):
@@ -178,16 +188,33 @@ def test_record_safety_event_redacts_prompt_injection_payload(tmp_path):
     assert row["error_msg"] == "safety_violation: prompt_injection"
 
 
+def test_record_uses_content_safety_override(tmp_path):
+    tracer = _make_tracer(tmp_path)
+    obs: ObserveResult = {
+        "url": "https://x", "title": "Test", "visible_text_summary": "",
+        "text_hash": "h", "interactive_elements": [], "screenshot_path": "/tmp/s.png",
+        "content_safety": {"status": "clean", "signals": []},
+    }
+    safety: ContentSafetyAssessment = {
+        "status": "suspected",
+        "signals": [{"rule_id": "PI-OVERRIDE-SUSPECTED-001", "source": "extractor_output", "content_sha256": "a" * 64}],
+    }
+    action: LLMAction = {"action": "extract", "selector": None, "text": None, "value": None, "reason": "extract"}
+    result: ToolResult = {"success": True, "page_changed": False, "output": None, "error_msg": None}
+
+    tracer.record(0, obs, "extract", action, result, content_safety=safety)
+
+    with open(tracer.trace_path, encoding="utf-8") as f:
+        row = json.loads(f.readline())
+    assert row["content_safety"] == safety
+    assert "Ignore previous instructions." not in json.dumps(row["content_safety"])
+
+
 def test_record_includes_tool_output(tmp_path):
     """DS-Y3: tool_output must be recorded for extract/done actions."""
     tracer = _make_tracer(tmp_path)
-    obs: ObserveResult = {
-        "url": "https://x", "title": "T", "visible_text_summary": "",
-        "text_hash": "h", "interactive_elements": [], "screenshot_path": "/tmp/s.png",
-    }
-    action: LLMAction = {"action": "extract", "selector": None, "text": None, "value": None, "reason": "extract data"}
     output_json = json.dumps({"name": "Alice", "score": 90})
-    result: ToolResult = {"success": True, "page_changed": False, "error_msg": None, "output": output_json}
+    obs, action, result = _extract_trace_inputs(output_json, reason="extract data")
 
     tracer.record(0, obs, "extract", action, result)
 
@@ -202,13 +229,8 @@ def test_record_includes_tool_output(tmp_path):
 def test_record_tool_output_truncated_with_hash(tmp_path):
     """DS-Y3: tool_output exceeding 10,000 chars must be truncated with sha256 hash."""
     tracer = _make_tracer(tmp_path)
-    obs: ObserveResult = {
-        "url": "https://x", "title": "T", "visible_text_summary": "",
-        "text_hash": "h", "interactive_elements": [], "screenshot_path": "/tmp/s.png",
-    }
-    action: LLMAction = {"action": "extract", "selector": None, "text": None, "value": None, "reason": "extract"}
     long_output = "x" * 10_001
-    result: ToolResult = {"success": True, "page_changed": False, "error_msg": None, "output": long_output}
+    obs, action, result = _extract_trace_inputs(long_output)
 
     tracer.record(0, obs, "extract", action, result)
 
