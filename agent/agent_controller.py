@@ -20,6 +20,7 @@ from agent.exceptions import LLMError, SafetyError
 from agent.executor import PlaywrightExecutor
 from agent.observer import BrowserStateObserver, inspect_untrusted_content
 from agent.planner import WebPlanner
+from agent.prompts import format_untrusted_page_content
 from agent.tracer import TraceLogger
 from agent.types import AgentResult, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
 
@@ -68,7 +69,14 @@ def _summarize_result(action: LLMAction, result: ToolResult) -> str:
             # 保留在 history 里，Planner 才能据此判断任务是否已经可以 done。
             truncated = output[:_EXTRACT_OUTPUT_HISTORY_LIMIT]
             suffix = "...(已截断)" if len(output) > _EXTRACT_OUTPUT_HISTORY_LIMIT else ""
-            return f"成功，extract 已返回数据: {truncated}{suffix}"
+            try:
+                extract_output: object = json.loads(truncated)
+            except json.JSONDecodeError:
+                extract_output = truncated
+            return (
+                "成功，extract 已返回数据: "
+                f"{format_untrusted_page_content({'extract_output': extract_output})}{suffix}"
+            )
         return "extract 调用成功，但未返回任何数据（output 为空）"
 
     if action["action"] == "screenshot":
