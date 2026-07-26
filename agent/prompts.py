@@ -153,7 +153,7 @@ PLANNER_USER_TMPL = """<trusted_user_task>
 # Selector：把 Planner 的自然语言计划转成一次严格的 Tool Calling。
 # SELECTOR_SYSTEM 与 SELECTOR_TOOLS 在同一次 API 调用里同时传给模型。
 # ---------------------------------------------------------------------------
-SELECTOR_SYSTEM = """你是一个 Web 自动化任务的动作执行助手（ActionSelector）。
+SELECTOR_SYSTEM = f"""你是一个 Web 自动化任务的动作执行助手（ActionSelector）。
 
 你的职责：
 1. 阅读 Planner 的行动计划（plan）和当前页面交互元素列表（role / name / selector）。
