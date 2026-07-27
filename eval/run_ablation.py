@@ -664,7 +664,6 @@ def render_ablation_summary(
     lines.append(
         f"**模型快照说明**：{payload.get('model_pinning_caveat', '')}"
     )
-    lines.append("")
 
     return "\n".join(lines) + "\n"
 

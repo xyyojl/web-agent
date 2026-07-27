@@ -124,6 +124,9 @@ async def test_artifact_generation_with_mock(tmp_path):
     # 验证 artifact 文件存在
     assert os.path.isfile(os.path.join(artifact_dir, "ablation_results.json"))
     assert os.path.isfile(os.path.join(artifact_dir, "summary.md"))
+    summary = open(os.path.join(artifact_dir, "summary.md"), encoding="utf-8").read()
+    assert summary.endswith("\n")
+    assert not summary.endswith("\n\n")
 
     with open(os.path.join(artifact_dir, "ablation_results.json"), encoding="utf-8") as f:
         payload = json.load(f)

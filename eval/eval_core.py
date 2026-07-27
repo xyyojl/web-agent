@@ -562,7 +562,6 @@ def render_artifact_summary(
         "public suite 结果基于外部网站在生成时刻的实际内容，"
         "网站变化后本 artifact 不再代表当前行为，请以最新 artifact 为准。"
     )
-    lines.append("")
 
     return "\n".join(lines) + "\n"
 

@@ -590,6 +590,9 @@ def test_write_artifact_generates_all_files(tmp_path):
     assert os.path.isfile(os.path.join(artifact_dir, "summary.md"))
     assert os.path.isfile(os.path.join(artifact_dir, "results.json"))
     assert os.path.isfile(os.path.join(artifact_dir, "provenance.json"))
+    summary = open(os.path.join(artifact_dir, "summary.md"), encoding="utf-8").read()
+    assert summary.endswith("\n")
+    assert not summary.endswith("\n\n")
 
     # Verify results case count matches metrics denominator (1 case)
     with open(os.path.join(artifact_dir, "results.json"), encoding="utf-8") as f:
