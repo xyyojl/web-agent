@@ -356,6 +356,40 @@ def test_group_metrics_are_recomputable_from_per_run_step_counts():
     }
 
 
+def test_summary_keeps_avg_steps_precision():
+    """跨 run 的 avg_steps 在 summary 中应保持与报告一致的原始精度。"""
+    payload = {
+        "generated_at": "2026-07-25T00:00:00+00:00",
+        "git_commit": "test-sha",
+        "model": "test-model",
+        "prompt_fingerprint": "test-fingerprint",
+        "run_count_per_group": 3,
+        "included_case_ids": ["L01"],
+        "excluded_case_ids": [],
+        "model_pinning_caveat": "test caveat",
+    }
+    dom_summary = {
+        "success_count": 3,
+        "total": 3,
+        "avg_steps": 2.1666666666666665,
+        "step_success_rate": 1.0,
+        "cases": [],
+    }
+    vision_summary = {
+        "success_count": 3,
+        "total": 3,
+        "avg_steps": 2.2333333333333334,
+        "step_success_rate": 1.0,
+        "cases": [],
+    }
+
+    summary = run_ablation.render_ablation_summary(
+        payload, dom_summary, vision_summary
+    )
+
+    assert "| avg_steps（原始均值） | 2.167 | 2.233 | +0.067 |" in summary
+
+
 async def test_trace_subdir_isolation_maintained(tmp_path):
     """回归检查: DOM-only 与 Vision 的 trace 子目录隔离保持不变。"""
     artifact_dir = str(tmp_path / "ablation-trace")

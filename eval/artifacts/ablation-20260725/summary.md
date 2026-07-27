@@ -10,7 +10,7 @@
 | 指标 | DOM-only | DOM+Vision | 差异 |
 |------|----------|------------|------|
 | task_success_rate | 30/30 | 30/30 | +0 |
-| avg_steps | 2.2 | 2.2 | +0.1 |
+| avg_steps（原始均值） | 2.167 | 2.233 | +0.067 |
 | step_success_rate | 100% | 100% | +0% |
 
 ## Case 集

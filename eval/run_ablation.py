@@ -570,8 +570,14 @@ def render_ablation_summary(
     def _pct(rate):
         return f"{rate * 100:.0f}%" if rate is not None else "N/A"
 
-    def _one_decimal(value):
-        return f"{value:.1f}" if value is not None else "N/A"
+    def _raw_avg_steps(value):
+        """保留跨 run 聚合的原始均值精度，避免与消融报告口径不一致。"""
+        return f"{value:.3f}" if value is not None else "N/A"
+
+    def _raw_avg_steps_diff(dom_value, vision_value):
+        if dom_value is None or vision_value is None:
+            return "N/A"
+        return f"{vision_value - dom_value:+.3f}"
 
     dom = dom_summary
     vis = vision_summary
@@ -581,9 +587,9 @@ def render_ablation_summary(
         f"{vis['success_count'] - dom['success_count']:+d} |"
     )
     lines.append(
-        f"| avg_steps | {_one_decimal(dom['avg_steps'])} | "
-        f"{_one_decimal(vis['avg_steps'])} | "
-        f"{(vis['avg_steps'] - dom['avg_steps']) if dom['avg_steps'] is not None and vis['avg_steps'] is not None else 'N/A':+,.1f} |"
+        f"| avg_steps（原始均值） | {_raw_avg_steps(dom['avg_steps'])} | "
+        f"{_raw_avg_steps(vis['avg_steps'])} | "
+        f"{_raw_avg_steps_diff(dom['avg_steps'], vis['avg_steps'])} |"
     )
     lines.append(
         f"| step_success_rate | {_pct(dom['step_success_rate'])} | "
