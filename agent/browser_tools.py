@@ -107,6 +107,11 @@ _CHECK_SENSITIVE_ATTRS_JS = """
             aria_label: el.getAttribute('aria-label'),
             placeholder: el.getAttribute('placeholder'),
             label_text: null,
+            label_read_status: {
+                for_id: 'not_applicable',
+                wrapped: 'not_applicable',
+                aria_labelledby: 'not_applicable',
+            },
         };
         const labelTexts = [];
 
@@ -115,6 +120,7 @@ _CHECK_SENSITIVE_ATTRS_JS = """
         // 每种方式独立 try/catch：一个 DOM 读取失败不得阻止其余方式检查。
         try {
             if (attrs.id) {
+                attrs.label_read_status.for_id = 'ok';
                 for (const label of document.querySelectorAll('label[for]')) {
                     if (label.getAttribute('for') === attrs.id) {
                         const text = (label.textContent || '').trim();
@@ -122,21 +128,27 @@ _CHECK_SENSITIVE_ATTRS_JS = """
                     }
                 }
             }
-        } catch (_) {}
+        } catch (_) {
+            attrs.label_read_status.for_id = 'failed';
+        }
 
         // 方式二：目标元素被 <label> 标签包裹
         try {
+            attrs.label_read_status.wrapped = 'ok';
             const parentLabel = el.closest('label');
             if (parentLabel) {
                 const text = (parentLabel.textContent || '').trim();
                 if (text) labelTexts.push(text);
             }
-        } catch (_) {}
+        } catch (_) {
+            attrs.label_read_status.wrapped = 'failed';
+        }
 
         // 方式三：aria-labelledby 指向的元素文本
         try {
             const labelledby = el.getAttribute('aria-labelledby');
             if (labelledby) {
+                attrs.label_read_status.aria_labelledby = 'ok';
                 // aria-labelledby 是空白分隔的 IDREF 列表，必须逐项解析。
                 for (const idref of labelledby.trim().split(/\\s+/)) {
                     if (!idref) continue;
@@ -147,7 +159,9 @@ _CHECK_SENSITIVE_ATTRS_JS = """
                     }
                 }
             }
-        } catch (_) {}
+        } catch (_) {
+            attrs.label_read_status.aria_labelledby = 'failed';
+        }
 
         attrs.label_text = labelTexts.join(' ') || null;
 
@@ -179,6 +193,21 @@ def _find_sensitive_evidence(attrs: dict[str, str | None]) -> list[str]:
             hits.append(f"{attr_name}={val!r}")
 
     return hits
+
+
+_LABEL_READ_STATUS_KEYS = ("for_id", "wrapped", "aria_labelledby")
+
+
+def _all_label_reads_failed(attrs: dict) -> bool:
+    """仅在三种关联 label 读取都异常时返回 True。
+
+    ``not_applicable`` 表示元素客观上没有该关联方式，不能视作读取失败。
+    缺失状态字段兼容旧的 evaluate_all mock，也不触发新的 fail-closed 分支。
+    """
+    statuses = attrs.get("label_read_status")
+    return isinstance(statuses, dict) and all(
+        statuses.get(key) == "failed" for key in _LABEL_READ_STATUS_KEYS
+    )
 
 
 async def _check_sensitive_attributes(page, selector: str) -> list[dict]:
@@ -215,6 +244,10 @@ async def _check_sensitive_attributes(page, selector: str) -> list[dict]:
 
     evidence = []
     for i, attrs in enumerate(attrs_list):
+        if _all_label_reads_failed(attrs):
+            raise PlaywrightError(
+                f"selector={selector} 的 element[{i}] 无法读取任何关联 label"
+            )
         hits = _find_sensitive_evidence(attrs)
         if hits:
             evidence.append({

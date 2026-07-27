@@ -174,6 +174,41 @@ async def test_label_read_failure_does_not_skip_other_associations(browser_page)
 
 
 @pytest.mark.integration
+async def test_all_label_reads_fail_closed(browser_page):
+    """三种关联 label API 均异常时，真实浏览器也不得调用 fill。"""
+    page = browser_page
+    await page.set_content("""
+        <span id="broken-label">普通标签</span>
+        <input id="field" type="text" aria-labelledby="broken-label">
+    """)
+    await page.evaluate("""() => {
+        const querySelectorAll = document.querySelectorAll.bind(document);
+        document.querySelectorAll = (selector) => {
+            if (selector === 'label[for]') throw new Error('broken for-label API');
+            return querySelectorAll(selector);
+        };
+        const closest = Element.prototype.closest;
+        Element.prototype.closest = function(selector) {
+            if (this.id === 'field' && selector === 'label') {
+                throw new Error('broken wrapped-label API');
+            }
+            return closest.call(this, selector);
+        };
+        const getElementById = document.getElementById.bind(document);
+        document.getElementById = (id) => {
+            if (id === 'broken-label') throw new Error('broken aria-labelledby API');
+            return getElementById(id);
+        };
+    }""")
+
+    result = await browser_type(page, "css=#field", "value")
+
+    assert result["success"] is False
+    assert "无法完成敏感字段安全检查" in (result["error_msg"] or "")
+    assert await page.locator("#field").input_value() == ""
+
+
+@pytest.mark.integration
 async def test_observer_generates_png_and_text_hash(browser_page, pages_dir, tmp_path):
     """正向验证：Observer 在临时 trace dir 生成实际 PNG，text_hash 非空。
 

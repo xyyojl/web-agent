@@ -419,6 +419,55 @@ async def test_browser_type_attribute_read_failure_rejects():
     locator.fill.assert_not_called()
 
 
+async def test_browser_type_rejects_all_label_read_failures():
+    """三种关联 label 读取均异常时，按属性读取失败拒绝填写。"""
+    page = MagicMock()
+    locator = MagicMock()
+    locator.count = AsyncMock(return_value=1)
+    locator.evaluate_all = AsyncMock(return_value=[{
+        "tag_name": "input", "type": "text", "id": "field-1",
+        "name": "normal", "autocomplete": None,
+        "aria_label": None, "placeholder": None, "label_text": None,
+        "label_read_status": {
+            "for_id": "failed",
+            "wrapped": "failed",
+            "aria_labelledby": "failed",
+        },
+    }])
+    locator.fill = AsyncMock(return_value=None)
+    page.locator.return_value = locator
+
+    result = await browser_type(page, "css=#field-1", "value")
+
+    assert result["success"] is False
+    assert "无法完成敏感字段安全检查" in (result["error_msg"] or "")
+    locator.fill.assert_not_called()
+
+
+async def test_browser_type_allows_field_without_labels():
+    """无关联 label 的普通文本字段不是读取失败，应可正常填写。"""
+    page = MagicMock()
+    locator = MagicMock()
+    locator.count = AsyncMock(return_value=1)
+    locator.evaluate_all = AsyncMock(return_value=[{
+        "tag_name": "input", "type": "text", "id": None,
+        "name": "normal", "autocomplete": None,
+        "aria_label": None, "placeholder": None, "label_text": None,
+        "label_read_status": {
+            "for_id": "not_applicable",
+            "wrapped": "ok",
+            "aria_labelledby": "not_applicable",
+        },
+    }])
+    locator.fill = AsyncMock(return_value=None)
+    page.locator.return_value = locator
+
+    result = await browser_type(page, "css=#field", "value")
+
+    assert result["success"] is True
+    locator.fill.assert_awaited_once_with("value")
+
+
 async def test_browser_type_not_blocked_for_password_help_text():
     """[R2-5] aria-label="密码找回说明" 但 type=text 且非密码类字段 → 不被拦截。"""
     page = MagicMock()
