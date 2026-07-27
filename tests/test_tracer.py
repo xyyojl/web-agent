@@ -2,8 +2,9 @@
 分配、selector_level 解析优先级、trace.jsonl / report.json 的写入内容。
 """
 
-import json
 import hashlib
+import json
+from pathlib import Path
 
 from agent.tracer import TraceLogger
 from agent.types import AgentResult, ContentSafetyAssessment, ContentSafetySignal, ContentSafetySource, LLMAction, ObserveResult, ToolResult
@@ -72,6 +73,21 @@ def test_next_screenshot_path_increments(tmp_path):
     assert p1.endswith("step-001.png")
     assert p2.endswith("step-002.png")
     assert p3.endswith("step-003.png")
+
+
+def test_discard_screenshot_removes_only_run_artifact(tmp_path):
+    tracer = _make_tracer(tmp_path)
+    screenshot = Path(tracer.next_screenshot_path())
+    screenshot.write_bytes(b"png")
+    external = tmp_path / "outside.png"
+    external.write_bytes(b"png")
+
+    tracer.discard_screenshot(str(screenshot))
+    tracer.discard_screenshot(str(external))
+
+    assert not screenshot.exists()
+    assert external.exists()
+    assert tracer.last_screenshot_path is None
 
 
 def test_parse_selector_level_variants():

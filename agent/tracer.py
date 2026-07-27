@@ -86,6 +86,23 @@ class TraceLogger:
         """当前页面不能安全持久化截图时，避免 report 指向旧页面截图。"""
         self._last_screenshot_path = None
 
+    def discard_screenshot(self, path: str | None) -> None:
+        """丢弃当前 run 的指定截图，并清除 report 的最后截图引用。
+
+        仅删除位于本次 run 目录内的文件，避免安全收尾路径因异常路径被利用而
+        删除任意外部文件。截图已不存在时同样清除引用，保持 trace/report 不再
+        指向可能含不可信内容的 artifact。
+        """
+        if path:
+            run_dir = os.path.abspath(self.run_dir)
+            candidate = os.path.abspath(path)
+            if os.path.commonpath((run_dir, candidate)) == run_dir:
+                try:
+                    os.remove(candidate)
+                except FileNotFoundError:
+                    pass
+        self.clear_last_screenshot()
+
     def register_sensitive_value(self, value: str | None) -> None:
         """登记 browser_type 输入，仅用于随后所有持久化字段的脱敏。"""
         if value:

@@ -11,7 +11,9 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[1]
 _AUDIT = _ROOT / "docs" / "review" / "safetyerror-path-audit.md"
 _SOURCE_ROOTS = (_ROOT / "agent", _ROOT / "eval")
-_REQUIRED_MARKERS = {"source", "branch", "condition", "handler", "report", "trace", "status"}
+_REQUIRED_MARKERS = {
+    "source", "branch", "condition", "handler", "report", "trace", "redaction", "status",
+}
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,44 @@ _EXPECTED_IDS_BY_SITE = {
     _EXPECTED_SITES[3]: "EXTRACT-LINK-INJECTION",
     _EXPECTED_SITES[4]: "OBSERVE-INJECTION",
     _EXPECTED_SITES[5]: "EXTRACT-INJECTION",
+}
+_EXPECTED_DELIVERY_SEMANTICS = {
+    "OPEN": {
+        "handler": "run_open",
+        "report": "safety_violation",
+        "trace": "none",
+        "redaction": "not_applicable",
+    },
+    "TYPE-SELECTOR": {
+        "handler": "run_step",
+        "report": "safety_violation",
+        "trace": "step_recorded",
+        "redaction": "typed_input",
+    },
+    "TYPE-ATTR": {
+        "handler": "run_step",
+        "report": "safety_violation",
+        "trace": "step_recorded",
+        "redaction": "typed_input",
+    },
+    "EXTRACT-LINK-INJECTION": {
+        "handler": "run_step",
+        "report": "safety_violation",
+        "trace": "safety_event",
+        "redaction": "payload_and_screenshot_omitted",
+    },
+    "OBSERVE-INJECTION": {
+        "handler": "run_step",
+        "report": "safety_violation",
+        "trace": "safety_event",
+        "redaction": "payload_omitted",
+    },
+    "EXTRACT-INJECTION": {
+        "handler": "run_step",
+        "report": "safety_violation",
+        "trace": "step_recorded",
+        "redaction": "extract_output_omitted",
+    },
 }
 
 
@@ -227,14 +267,15 @@ async def browser_type():
     ])
 
 
-def test_safety_error_audit_uses_stable_machine_markers_and_pending_scope():
-    """Contract：审计行为用机器标记表达，DS-N1 保持未覆盖状态。"""
+def test_safety_audit_marker_semantics():
+    """Contract：每个来源都必须登记收口、report、trace 与脱敏语义。"""
     audit = _AUDIT.read_text(encoding="utf-8")
     markers = _audit_markers()
 
     for audit_id, marker in markers.items():
         assert _REQUIRED_MARKERS <= marker.keys(), audit_id
-        assert marker["report"] == "generated", audit_id
-        assert marker["trace"] in {"none", "step_recorded"}, audit_id
         assert marker["status"] == "covered", audit_id
-    assert "scope=DS-N1 status=pending coverage=out_of_scope" in audit
+        assert {
+            key: marker[key]
+            for key in _EXPECTED_DELIVERY_SEMANTICS[audit_id]
+        } == _EXPECTED_DELIVERY_SEMANTICS[audit_id]

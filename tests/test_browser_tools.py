@@ -106,10 +106,13 @@ async def test_extract_blocks_extra_link(
     llm_call = AsyncMock(return_value={"unexpected": "must not run"})
     monkeypatch.setattr(LLMClient, "call_with_retry", llm_call)
 
+    observer = MagicMock()
+    observer.tracer.discard_screenshot = MagicMock()
+    obs = _extract_obs()
+
     with pytest.raises(SafetyError) as exc_info:
         await browser_extract(
-            page, "抽取全部链接", MagicMock(spec=BrowserStateObserver), AgentConfig(),
-            obs=_extract_obs(),
+            page, "抽取全部链接", observer, AgentConfig(), obs=obs,
         )
 
     assert exc_info.value.trigger == "prompt_injection"
@@ -120,6 +123,8 @@ async def test_extract_blocks_extra_link(
     assert "PI-OVERRIDE-001" in evidence
     llm_call.assert_not_awaited()
     page.evaluate.assert_awaited_once()
+    observer.tracer.discard_screenshot.assert_called_once_with("/tmp/links.png")
+    assert obs["screenshot_path"] == ""
 
 
 async def test_extract_keeps_legal_links(monkeypatch):

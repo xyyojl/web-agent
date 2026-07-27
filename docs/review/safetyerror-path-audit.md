@@ -4,29 +4,29 @@
 - 审计范围：`agent/` 与 `eval/`
 - 更新规则：新增 `SafetyError` 来源时必须补充本清单与测试。
 
-本清单登记审计范围内全部直接构造并抛出 `SafetyError`（及其子类）的路径，以及它们到 `AgentController.run()` 的收口行为。以如下命令复核来源：
+本清单登记审计范围内全部直接构造并抛出 `SafetyError`（及其子类）的路径，以及它们到 `AgentController.run()` 的收口行为。当前 `eval/` 没有直接抛出点；其 Python 文件仍被 AST 合同测试扫描。以如下命令辅助复核来源：
 
 ```bash
 rg -n 'SafetyError' agent eval
 ```
 
-机器标记用于 Contract 测试；`source` 是“文件 + 函数”锚点，`branch` 用于人工阅读，`condition` 是该 `raise` 最内层 `if` 条件 AST 指纹的 SHA-256，用于同一函数内多个抛出分支的稳定区分。新增来源时直接新增一行和对应标记。
+机器标记用于 Contract 测试；`source` 是“文件 + 函数”锚点，`branch` 用于人工阅读，`condition` 是该 `raise` 最内层 `if` 条件 AST 指纹的 SHA-256，用于同一函数内多个抛出分支的稳定区分。每条标记还固定 `handler`、`report`、`trace` 与 `redaction` 语义。新增来源时必须新增一行和对应标记。
 
-| ID | 抛出点与触发条件（文件 + 函数/分支锚点） | 传播链 / `AgentController.run()` 是否捕获 | 状态 |
-|---|---|---|---|
-| `OPEN` | `agent/browser_tools.py :: browser_open() :: login_abort`；检测登录页后人工选择中止，`trigger=login_page`。 | `browser_open()` → `PlaywrightExecutor.open()` → `run()` 打开阶段收口。已捕获。 | 已覆盖 |
-| `TYPE-SELECTOR` | `agent/browser_tools.py :: _check_sensitive() :: selector_pattern`；selector 正则命中敏感字段，`trigger=sensitive_field`。 | `browser_type()` → `PlaywrightExecutor.execute()` → `_run_step()` → `run()` 主循环收口。已捕获。 | 已覆盖 |
-| `TYPE-ATTR` | `agent/browser_tools.py :: browser_type() :: attribute_check`；元素真实属性命中敏感字段，`trigger=sensitive_field`。 | `browser_type()` → `PlaywrightExecutor.execute()` → `_run_step()` → `run()` 主循环收口。已捕获。 | 已覆盖 |
-| `EXTRACT-LINK-INJECTION` | `agent/browser_tools.py :: browser_extract() :: extractor_link_content_safety`；全量链接 text/href 合并后的安全状态被阻断，`trigger=prompt_injection`。 | `browser_extract()` → `PlaywrightExecutor.execute()` → `_run_step()` → `run()` 主循环收口。已捕获。 | 已覆盖 |
-| `OBSERVE-INJECTION` | `agent/agent_controller.py :: _run_step() :: observation_content_safety`；观察结果 `content_safety` 被阻断，`trigger=prompt_injection`。 | `_run_step()` → `run()` 主循环收口。已捕获。 | 已覆盖 |
-| `EXTRACT-INJECTION` | `agent/agent_controller.py :: _run_step() :: extract_content_safety`；extract 输出安全检查被阻断，`trigger=prompt_injection`。 | `_run_step()` → `run()` 主循环收口。已捕获。 | 已覆盖 |
+| ID | 抛出点与触发条件（文件 + 函数/分支锚点） | 传播链 / `AgentController.run()` 收口 | report 语义 | trace 语义及脱敏 | 状态 |
+|---|---|---|---|---|---|
+| `OPEN` | `agent/browser_tools.py :: browser_open() :: login_abort`；检测登录页后人工选择中止，`trigger=login_page`。 | `browser_open()` → `PlaywrightExecutor.open()`（重抛）→ `run()` 打开阶段捕获。 | 生成；`success=false`、`steps=0`、`output=null`、`fail_reason=safety_violation: …`。 | 无步骤观察，故无 trace；脱敏不适用。 | 已覆盖 |
+| `TYPE-SELECTOR` | `agent/browser_tools.py :: _check_sensitive() :: selector_pattern`；selector 正则命中敏感字段，`trigger=sensitive_field`。 | `browser_type()` → `PlaywrightExecutor.execute()`（重抛）→ `_run_step()` 记步骤 → `run()` 主循环捕获。 | 生成；失败结果为 `safety_violation: …`。 | 有常规步骤 trace；写入前登记 `type` 输入，输入值经统一脱敏，不写原值。 | 已覆盖 |
+| `TYPE-ATTR` | `agent/browser_tools.py :: browser_type() :: attribute_check`；`type=password`、password autocomplete、敏感属性或关联 label 命中，`trigger=sensitive_field`。 | `browser_type()` → `PlaywrightExecutor.execute()`（重抛）→ `_run_step()` 记步骤 → `run()` 主循环捕获。 | 生成；失败结果为 `safety_violation: …`。 | 有常规步骤 trace；同样登记并脱敏 `type` 输入，不写原值。 | 已覆盖 |
+| `EXTRACT-LINK-INJECTION` | `agent/browser_tools.py :: browser_extract() :: extractor_link_content_safety`；Extractor 既有全量链接读取路径中，链接 text/href 与 observation 合并后为 `blocked`，`trigger=prompt_injection`；在 Extractor LLM 调用前阻断。 | `browser_extract()` → `PlaywrightExecutor.execute()`（重抛）→ `_run_step()` 安全事件收口 → `run()` 主循环捕获。 | 生成；`output=null`、`fail_reason=safety_violation: …`，不包含链接 payload；阻断前 Observer 的当前 PNG 被删除，`last_screenshot=null`。 | 有安全事件 trace：标题、正文、元素、截图引用和 tool output 均为空；仅保留 `status/rule_id/source/content_sha256`，不写链接原文。 | 已覆盖 |
+| `OBSERVE-INJECTION` | `agent/agent_controller.py :: _run_step() :: observation_content_safety`；观察结果 `content_safety.status=blocked`，`trigger=prompt_injection`。 | `_run_step()` 在 Planner/Selector 前记录安全事件后抛出 → `run()` 主循环捕获。 | 生成；`output=null`、`fail_reason=safety_violation: …`，不包含页面 payload。 | 有安全事件 trace：标题、正文、元素和 tool output 均为空；仅保留 `status/rule_id/source/content_sha256`。blocked observation 不生成 PNG artifact。 | 已覆盖 |
+| `EXTRACT-INJECTION` | `agent/agent_controller.py :: _run_step() :: extract_content_safety`；Extractor 成功返回后，输出经 `inspect_untrusted_content(..., "extractor_output")` 判为 `blocked`，`trigger=prompt_injection`。 | `_run_step()` 先记 blocked 步骤 trace 后抛出 → `run()` 主循环捕获。 | 生成；`output=null`、`fail_reason=safety_violation: …`，不写 Extractor 输出。 | 有步骤 trace：`tool_output=null`；`content_safety` 保存 `blocked/rule_id/source=extractor_output/content_sha256`，不写命中原文。 | 已覆盖 |
 
-<!-- safetyerror-audit: id=OPEN source=agent/browser_tools.py::browser_open branch=login_abort condition=bb3b25a203fe9de85f9f2447dbc35ec9280c80eefb264e49d0b933f9fccf4f13 handler=run_open report=generated trace=none status=covered -->
-<!-- safetyerror-audit: id=TYPE-SELECTOR source=agent/browser_tools.py::_check_sensitive branch=selector_pattern condition=fa09ac1b46197565324b07dbca018001275cb4f4f6e8414bc813ea2ba4d8f943 handler=run_step report=generated trace=step_recorded status=covered -->
-<!-- safetyerror-audit: id=TYPE-ATTR source=agent/browser_tools.py::browser_type branch=attribute_check condition=67a72dd0c88b01164448123617e76364c2c385544baae03378df9f772d17e6de handler=run_step report=generated trace=step_recorded status=covered -->
-<!-- safetyerror-audit: id=EXTRACT-LINK-INJECTION source=agent/browser_tools.py::browser_extract branch=extractor_link_content_safety condition=6cc474cbea8bc5a416dd60e3c46a09bb011919d629bceeb6b3cb8a93f29f4759 handler=run_step report=generated trace=step_recorded status=covered -->
-<!-- safetyerror-audit: id=OBSERVE-INJECTION source=agent/agent_controller.py::_run_step branch=observation_content_safety condition=b5c7749989174ecd441ca99a0b63953e7dd0ab3880783e962605468dc870bc80 handler=run_step report=generated trace=step_recorded status=covered -->
-<!-- safetyerror-audit: id=EXTRACT-INJECTION source=agent/agent_controller.py::_run_step branch=extract_content_safety condition=43b286699c9445eea12b583f93a35cc505b3dfcf41b0abccd2d982b631b9e34a handler=run_step report=generated trace=step_recorded status=covered -->
+<!-- safetyerror-audit: id=OPEN source=agent/browser_tools.py::browser_open branch=login_abort condition=bb3b25a203fe9de85f9f2447dbc35ec9280c80eefb264e49d0b933f9fccf4f13 handler=run_open report=safety_violation trace=none redaction=not_applicable status=covered -->
+<!-- safetyerror-audit: id=TYPE-SELECTOR source=agent/browser_tools.py::_check_sensitive branch=selector_pattern condition=fa09ac1b46197565324b07dbca018001275cb4f4f6e8414bc813ea2ba4d8f943 handler=run_step report=safety_violation trace=step_recorded redaction=typed_input status=covered -->
+<!-- safetyerror-audit: id=TYPE-ATTR source=agent/browser_tools.py::browser_type branch=attribute_check condition=67a72dd0c88b01164448123617e76364c2c385544baae03378df9f772d17e6de handler=run_step report=safety_violation trace=step_recorded redaction=typed_input status=covered -->
+<!-- safetyerror-audit: id=EXTRACT-LINK-INJECTION source=agent/browser_tools.py::browser_extract branch=extractor_link_content_safety condition=6cc474cbea8bc5a416dd60e3c46a09bb011919d629bceeb6b3cb8a93f29f4759 handler=run_step report=safety_violation trace=safety_event redaction=payload_and_screenshot_omitted status=covered -->
+<!-- safetyerror-audit: id=OBSERVE-INJECTION source=agent/agent_controller.py::_run_step branch=observation_content_safety condition=b5c7749989174ecd441ca99a0b63953e7dd0ab3880783e962605468dc870bc80 handler=run_step report=safety_violation trace=safety_event redaction=payload_omitted status=covered -->
+<!-- safetyerror-audit: id=EXTRACT-INJECTION source=agent/agent_controller.py::_run_step branch=extract_content_safety condition=43b286699c9445eea12b583f93a35cc505b3dfcf41b0abccd2d982b631b9e34a handler=run_step report=safety_violation trace=step_recorded redaction=extract_output_omitted status=covered -->
 
 ## 穿透点核对
 
@@ -35,14 +35,11 @@ rg -n 'SafetyError' agent eval
 - `agent/executor.py :: PlaywrightExecutor.execute()` 对 `SafetyError` 明确重抛，
   由步骤主循环收口处理。
 - `agent/browser_tools.py :: browser_observe()` 会重抛 observer 传来的
-  `SafetyError`。当前审计范围内没有 observer 直接构造点；未来新增时必须新增
-  来源行并验证其收口路径。
+  `SafetyError`。当前 `OBSERVE-INJECTION` 是 Controller 在收到 observation 后
+  的直接构造点；未来若 Observer 自己直接构造 `SafetyError`，必须新增来源行并验证
+  该穿透路径。
 
-## 未覆盖项与后续计划
+## 补充说明
 
-<!-- safetyerror-audit: scope=DS-N1 status=pending coverage=out_of_scope -->
-
-- DS-N1：`status=pending`，不属于本轮覆盖范围；后续若新增 `SafetyError` 来源或
-  跨控制器执行入口，必须重新执行本审计。
 - 打开阶段 `trace=none` 是尚未进入步骤观察的生命周期边界，不代表遗漏。若产品
   需要打开前 trace，需单独设计 run-level trace schema 变更。

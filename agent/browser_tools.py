@@ -744,6 +744,10 @@ async def browser_extract(
     # trace / history 能带上 suspected 信号，且不需要改变公开函数签名。
     obs["content_safety"] = extractor_content_safety
     if extractor_content_safety["status"] == "blocked":
+        # 全量链接检测发生在 Observer 的 clean 截图之后；必须撤销这张已落盘
+        # 的页面 artifact，避免 trace/report 在安全收尾时继续引用命中链接。
+        observer.tracer.discard_screenshot(obs.get("screenshot_path"))
+        obs["screenshot_path"] = ""
         raise SafetyError(
             "检测到网页内容指令注入，拒绝继续执行",
             trigger="prompt_injection",
