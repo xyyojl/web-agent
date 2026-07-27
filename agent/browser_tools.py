@@ -641,7 +641,7 @@ async def _format_links_info(page) -> tuple[str, ContentSafetyAssessment]:
     没有链接列表时 Extractor 退回到"看不到就填 null"的原有行为，
     比让整个 extract 工具失败更稳妥。
 
-    同一次 page.evaluate() 取得的全量链接既用于 Prompt，也逐字段交给
+    同一次页面求值取得的全量链接既用于 Prompt，也逐字段交给
     inspect_untrusted_content()：不能让 Observer 的元素数量上限成为
     Extractor 链接内容的安全检测盲区。
     """

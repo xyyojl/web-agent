@@ -638,7 +638,10 @@ class AgentController:
                         output=None,
                         error_msg="safety_violation: prompt_injection",
                     )
-                    self.tracer.record(step, obs, plan, action, blocked_result)
+                    self.tracer.record(
+                        step, obs, plan, action, blocked_result,
+                        content_safety=extract_safety,
+                    )
                     raise SafetyError("检测到网页内容指令注入，拒绝继续执行", trigger="prompt_injection", evidence=evidence)
                 if extract_safety["status"] == "suspected":
                     content_safety = ContentSafetyAssessment(status="suspected", signals=[*content_safety["signals"], *extract_safety["signals"]])
