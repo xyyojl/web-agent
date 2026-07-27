@@ -478,15 +478,27 @@ class BrowserStateObserver:
             for item in raw_elements[: self.config.obs_max_elements]
         ]
 
-        screenshot_path = self.tracer.next_screenshot_path()
-        try:
-            await page.screenshot(path=screenshot_path)
-        except Exception as exc:
-            raise BrowserError(
-                "截图失败",
-                action="screenshot",
-                selector=None,
-            ) from exc
+        content_safety = merge_content_safety(
+            inspect_untrusted_content(title, "page_title"),
+            inspect_untrusted_content(visible_text_summary, "visible_text"),
+            *(inspect_untrusted_content(item["name"], "interactive_element") for item in interactive_elements),
+            *(inspect_untrusted_content(item["href"], "interactive_href") for item in interactive_elements if item.get("href")),
+        )
+        screenshot_path = ""
+        if content_safety["status"] == "clean":
+            screenshot_path = self.tracer.next_screenshot_path()
+            try:
+                await page.screenshot(path=screenshot_path)
+            except Exception as exc:
+                raise BrowserError(
+                    "截图失败",
+                    action="screenshot",
+                    selector=None,
+                ) from exc
+        else:
+            # suspected / blocked 页面仍可在内存中供 Planner/Selector 使用，
+            # 但不得把可能含注入文字的 PNG 作为 trace artifact 留盘。
+            self.tracer.clear_last_screenshot()
 
         result = ObserveResult(
             url=url,
@@ -495,12 +507,7 @@ class BrowserStateObserver:
             text_hash=text_hash,
             interactive_elements=interactive_elements,
             screenshot_path=screenshot_path,
-            content_safety=merge_content_safety(
-                inspect_untrusted_content(title, "page_title"),
-                inspect_untrusted_content(visible_text_summary, "visible_text"),
-                *(inspect_untrusted_content(item["name"], "interactive_element") for item in interactive_elements),
-                *(inspect_untrusted_content(item["href"], "interactive_href") for item in interactive_elements if item.get("href")),
-            ),
+            content_safety=content_safety,
         )
 
         if self.vision:

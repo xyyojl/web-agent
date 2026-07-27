@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import time
+from typing import cast
 
 from agent.action_selector import ActionSelector
 from agent.config import AgentConfig
@@ -22,7 +23,7 @@ from agent.observer import BrowserStateObserver, inspect_untrusted_content
 from agent.planner import WebPlanner
 from agent.prompts import format_untrusted_page_content
 from agent.tracer import TraceLogger
-from agent.types import AgentResult, ConfirmedStepFact, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
+from agent.types import AgentResult, ConfirmedStepFact, ContentSafetyAssessment, ContentSafetySignal, LLMAction, ObserveResult, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +305,7 @@ class AgentController:
         self._task_id: str | None = None
         self._url: str = ""
         self._run_start_time: float = time.monotonic()
+        self._report_content_safety: ContentSafetyAssessment | None = None
 
     async def run(self, task: str, url: str, task_id: str | None = None) -> AgentResult:
         """执行一次完整任务，返回 AgentResult。
@@ -318,6 +320,7 @@ class AgentController:
         """
         self._task_id = task_id
         self._url = url
+        self._report_content_safety = None
         # task 中的密码/凭据值可能在当前 action.type 的 text 之前就被 Planner
         # 复述；必须在任何 plan/reason 持久化之前登记进脱敏集合。
         self.tracer.register_task_sensitive_values(task)
@@ -591,7 +594,29 @@ class AgentController:
                     output=forced_done["value"],
                     error_msg=None,
                 )
+                cached_safety = extract_cache.get("content_safety")
+                if (
+                    isinstance(cached_safety, dict)
+                    and cached_safety.get("status") == "suspected"
+                    and isinstance(cached_safety.get("signals"), list)
+                ):
+                    # suspected extract 的缓存只在内存中复用；后续 forced-done
+                    # trace 仍需带回这组安全状态，避免从缓存重新持久化原文。
+                    content_safety = ContentSafetyAssessment(
+                        status="suspected",
+                        signals=cast(list[ContentSafetySignal], cached_safety["signals"]),
+                    )
                 return obs, plan, forced_done, forced_result, extract_cache, content_safety
+
+        if action["action"] == "screenshot" and content_safety["status"] != "clean":
+            # 不能让显式 screenshot 动作绕过 Observer 对 suspected/blocked
+            # 页面 PNG artifact 的隔离策略；返回普通工具失败，任务可继续规划。
+            return obs, plan, action, ToolResult(
+                success=False,
+                page_changed=False,
+                output=None,
+                error_msg="当前页面内容安全状态异常，未保存截图",
+            ), extract_cache, content_safety
 
         if action["action"] == "type":
             # 在工具调用前登记，保证 SafetyError 路径的 report/trace 同样能清洗回显。
@@ -645,7 +670,14 @@ class AgentController:
                     raise SafetyError("检测到网页内容指令注入，拒绝继续执行", trigger="prompt_injection", evidence=evidence)
                 if extract_safety["status"] == "suspected":
                     content_safety = ContentSafetyAssessment(status="suspected", signals=[*content_safety["signals"], *extract_safety["signals"]])
-                updated_cache = {"page_key": _extract_page_key(obs), "data": data}
+                    self._report_content_safety = extract_safety
+                    updated_cache = {
+                        "page_key": _extract_page_key(obs),
+                        "data": data,
+                        "content_safety": extract_safety,
+                    }
+                else:
+                    updated_cache = {"page_key": _extract_page_key(obs), "data": data}
 
         return obs, plan, action, result, updated_cache, content_safety
 
@@ -762,5 +794,10 @@ class AgentController:
             trace_dir=self.tracer.run_dir,
             last_screenshot=self.tracer.last_screenshot_path,
         )
-        self.tracer.write_report(task, result)
+        report_result = AgentResult(**result)
+        if self._report_content_safety is not None:
+            # suspected extract 数据仍可作为内存中的业务结果返回，但 report 是
+            # 持久化边界，不能再次写入同一份不可信原文。
+            report_result["output"] = None
+        self.tracer.write_report(task, report_result)
         return result

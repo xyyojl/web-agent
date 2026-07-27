@@ -23,6 +23,10 @@ _TRACE_SCHEMA_VERSION = 2
 # tool_output 单条最大字符数，超过时截断并记录完整内容的 sha256 摘要。
 _TOOL_OUTPUT_MAX_CHARS = 10_000
 _PRIVACY_REDACTION_VERSION = 1
+_SUSPECTED_REDACTION = "[REDACTED:suspected_content]"
+_SUSPECTED_PLAN = "内容安全状态为 suspected；计划文本已最小化"
+_SUSPECTED_REASON = "内容安全状态为 suspected；动作理由已最小化"
+_SUSPECTED_ERROR = "内容安全状态为 suspected；错误详情已最小化"
 
 
 class TraceLogger:
@@ -77,6 +81,10 @@ class TraceLogger:
     def last_screenshot_path(self) -> str | None:
         """整个 run 目前为止分配出去的最后一张截图路径；一张都还没有时为 None。"""
         return self._last_screenshot_path
+
+    def clear_last_screenshot(self) -> None:
+        """当前页面不能安全持久化截图时，避免 report 指向旧页面截图。"""
+        self._last_screenshot_path = None
 
     def register_sensitive_value(self, value: str | None) -> None:
         """登记 browser_type 输入，仅用于随后所有持久化字段的脱敏。"""
@@ -141,6 +149,71 @@ class TraceLogger:
                     return parsed["selector_level"]
         return cls._parse_selector_level(action.get("selector"))
 
+    @staticmethod
+    def _content_sha256(value: object) -> str:
+        """与 inspect_untrusted_content() 对齐，计算字段级检测摘要。"""
+        raw = value if isinstance(value, str) else json.dumps(
+            value, ensure_ascii=False, sort_keys=True, default=str,
+        )
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def _is_suspected_field(
+        cls, value: object, source: str, content_safety: ContentSafetyAssessment,
+    ) -> bool:
+        """仅最小化实际触发 suspected 信号的字段，而非整个 observation。"""
+        if content_safety["status"] != "suspected":
+            return False
+        digest = cls._content_sha256(value)
+        return any(
+            signal["source"] == source and signal["content_sha256"] == digest
+            for signal in content_safety["signals"]
+        )
+
+    def _minimize_observation(
+        self, obs: ObserveResult, content_safety: ContentSafetyAssessment,
+    ) -> dict:
+        """构造 suspected trace 的字段级安全摘要。
+
+        检测信号只有字段整体 hash，没有安全的命中字符范围。因此同一字段既有
+        正常业务文字又有疑似指令时，整个字段替换为固定摘要；其他未命中字段仍
+        保留，避免把 observation 粗暴清空。
+        """
+        title = obs.get("title")
+        visible_text = obs.get("visible_text_summary")
+        safe_elements = []
+        for element in obs.get("interactive_elements", []):
+            name_hit = self._is_suspected_field(
+                element.get("name"), "interactive_element", content_safety,
+            )
+            href_hit = self._is_suspected_field(
+                element.get("href"), "interactive_href", content_safety,
+            )
+            safe_element = dict(element)
+            if name_hit:
+                safe_element["name"] = _SUSPECTED_REDACTION
+            if href_hit:
+                safe_element["href"] = _SUSPECTED_REDACTION
+            # selector 常会复述元素 name；元素任一字段命中时一并最小化。
+            if name_hit or href_hit:
+                safe_element["selector"] = _SUSPECTED_REDACTION
+            safe_elements.append(safe_element)
+
+        return {
+            "title": self._redact(
+                _SUSPECTED_REDACTION
+                if self._is_suspected_field(title, "page_title", content_safety)
+                else title
+            ),
+            "text_hash": obs.get("text_hash"),
+            "visible_text_summary": self._redact(
+                _SUSPECTED_REDACTION
+                if self._is_suspected_field(visible_text, "visible_text", content_safety)
+                else visible_text
+            ),
+            "interactive_elements": redact_data(safe_elements, self._sensitive_values),
+        }
+
     def record(
         self,
         step: int,
@@ -167,9 +240,23 @@ class TraceLogger:
         duration_ms = int((now - self._last_time) * 1000)
         self._last_time = now
 
-        tool_output, tool_output_truncated, tool_output_sha256 = (
-            self._process_tool_output(result.get("output"))
+        effective_safety = content_safety or obs.get(
+            "content_safety", ContentSafetyAssessment(status="clean", signals=[])
         )
+        suspected = effective_safety["status"] == "suspected"
+        suspected_extract = suspected and any(
+            signal["source"] == "extractor_output"
+            for signal in effective_safety["signals"]
+        )
+        if suspected_extract:
+            # extractor_output 的信号 hash 已在 content_safety 中持久化；不能
+            # 再通过 ToolResult.output 反向写入命中的原文。
+            tool_output, tool_output_truncated, tool_output_sha256 = None, False, None
+        else:
+            tool_output, tool_output_truncated, tool_output_sha256 = (
+                self._process_tool_output(result.get("output"))
+            )
+        observation = self._minimize_observation(obs, effective_safety)
 
         entry = {
             # --- 现有顶层字段（保留，向后兼容） ---
@@ -177,33 +264,21 @@ class TraceLogger:
             "step": step,
             "timestamp": self._now_iso(),
             "url": obs.get("url"),
-            "plan": self._redact(plan),
+            "plan": self._redact(_SUSPECTED_PLAN if suspected else plan),
             "action": action.get("action"),
-            "selector": action.get("selector"),
+            "selector": None if suspected else action.get("selector"),
             "selector_level": self._resolve_selector_level(action, result),
             "success": result.get("success"),
             "page_changed": result.get("page_changed"),
-            "error_msg": self._redact(result.get("error_msg")),
-            "reason": self._redact(action.get("reason")),
+            "error_msg": self._redact(_SUSPECTED_ERROR if suspected and result.get("error_msg") else result.get("error_msg")),
+            "reason": self._redact(_SUSPECTED_REASON if suspected else action.get("reason")),
             "screenshot": obs.get("screenshot_path"),
             "duration_ms": duration_ms,
-            "content_safety": content_safety or obs.get(
-                "content_safety", ContentSafetyAssessment(status="clean", signals=[])
-            ),
+            "content_safety": effective_safety,
             # --- DS-Y3 新增字段 ---
             "trace_schema_version": _TRACE_SCHEMA_VERSION,
             "privacy_redaction_version": _PRIVACY_REDACTION_VERSION,
-            "observation": {
-                # 页面可能把 browser_type 输入回显到 DOM；保留观察结构和
-                # 非敏感证据，只替换其中的敏感文本值。text_hash 是不可逆摘要，
-                # 直接保留以维持页面状态证据的可复核性。
-                "title": self._redact(obs.get("title")),
-                "text_hash": obs.get("text_hash"),
-                "visible_text_summary": self._redact(obs.get("visible_text_summary")),
-                "interactive_elements": redact_data(
-                    obs.get("interactive_elements"), self._sensitive_values,
-                ),
-            },
+            "observation": observation,
             "tool_output": tool_output,
             "tool_output_truncated": tool_output_truncated,
             "tool_output_sha256": tool_output_sha256,
