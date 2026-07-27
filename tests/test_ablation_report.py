@@ -1,13 +1,17 @@
-"""消融报告与可复算 artifact 的指标一致性契约。"""
+"""消融报告与可复算 artifact 的发布前一致性契约。"""
 
 import json
 import re
 from pathlib import Path
 
+import pytest
+
 
 _ROOT = Path(__file__).resolve().parents[1]
 _REPORT = _ROOT / "eval" / "ablation_report.md"
-_ARTIFACT_LINK = re.compile(r"\[[^]]+]\(([^)]+/ablation_results\.json)\)")
+_ARTIFACT_LINK = re.compile(r"\[[^]]+]\(([^)]+/ablation_results[.]json)\)")
+_CASE_ID = re.compile(r"\bL\d+\b")
+_CASE_ID_RANGE = re.compile(r"\b(L)(\d+)\s*[-–]\s*(L)(\d+)\b")
 _AVG_STEPS_ROW = re.compile(
     r"^\| avg_steps（原始均值） \| ([0-9.]+) \| ([0-9.]+) \| ([+-][0-9.]+) \|$",
     re.MULTILINE,
@@ -25,27 +29,97 @@ def _artifact_from_report() -> Path:
     return artifact
 
 
-def _expected_avg_steps(artifact: Path) -> tuple[str, str, str]:
-    payload = json.loads(artifact.read_text(encoding="utf-8"))
+def _included_runs(payload: dict, group: str) -> list[dict]:
+    return [
+        run
+        for case in payload["groups"][group]["cases"]
+        if not case["excluded"]
+        for run in case["runs"]
+    ]
+
+
+def _expected_avg_steps(payload: dict) -> tuple[str, str, str]:
     averages = []
     for group in ("dom_only", "vision"):
-        runs = [
-            run
-            for case in payload["groups"][group]["cases"]
-            if not case["excluded"]
-            for run in case["runs"]
-            if run["steps"] is not None
-        ]
+        runs = [run for run in _included_runs(payload, group) if run["steps"] is not None]
         averages.append(sum(run["steps"] for run in runs) / len(runs))
     return f"{averages[0]:.3f}", f"{averages[1]:.3f}", f"{averages[1] - averages[0]:+.3f}"
 
 
-def test_avg_steps_matches_artifact_runs():
-    """报告和 summary 都必须展示由原始 runs 重算的同一 avg_steps。"""
-    artifact = _artifact_from_report()
-    expected = _expected_avg_steps(artifact)
+def _explicit_case_ids(report: str) -> set[str]:
+    case_ids = set(_CASE_ID.findall(report))
+    for prefix, start, end_prefix, end in _CASE_ID_RANGE.findall(report):
+        assert prefix == end_prefix, "case ID 范围的前缀必须一致"
+        assert len(start) == len(end), "case ID 范围的数字宽度必须一致"
+        start_num, end_num = int(start), int(end)
+        assert start_num <= end_num, "case ID 范围必须递增"
+        case_ids.update(
+            f"{prefix}{number:0{len(start)}d}"
+            for number in range(start_num, end_num + 1)
+        )
+    return case_ids
 
-    for document in (_REPORT, artifact.with_name("summary.md")):
-        match = _AVG_STEPS_ROW.search(document.read_text(encoding="utf-8"))
-        assert match is not None, f"{document} 缺少 avg_steps 原始均值行"
-        assert match.groups() == expected
+
+def _validate_report_case_ids(report: str, payload: dict) -> None:
+    missing = _explicit_case_ids(report) - set(payload["case_ids"])
+    assert not missing, f"报告提到但 artifact 不存在的 case ID: {sorted(missing)}"
+
+
+def test_report_metrics_match_artifact_runs():
+    """报告和 summary 都必须展示由原始 runs 重算的发布指标。"""
+    artifact = _artifact_from_report()
+    payload = json.loads(artifact.read_text(encoding="utf-8"))
+    expected_avg = _expected_avg_steps(payload)
+    report = _REPORT.read_text(encoding="utf-8")
+    summary = artifact.with_name("summary.md").read_text(encoding="utf-8")
+
+    for document in (report, summary):
+        match = _AVG_STEPS_ROW.search(document)
+        assert match is not None, "报告或 summary 缺少 avg_steps 原始均值行"
+        assert match.groups() == expected_avg
+
+    dom_runs = _included_runs(payload, "dom_only")
+    vision_runs = _included_runs(payload, "vision")
+    dom_step_success = sum(run["step_success_count"] for run in dom_runs)
+    dom_step_total = sum(run["step_total"] for run in dom_runs)
+    vision_step_success = sum(run["step_success_count"] for run in vision_runs)
+    vision_step_total = sum(run["step_total"] for run in vision_runs)
+    dom_success = sum(run["success"] for run in dom_runs)
+    vision_success = sum(run["success"] for run in vision_runs)
+
+    assert f"- **生成时间**：`{payload['generated_at']}`" in report
+    assert f"- **git commit**：`{payload['git_commit']}`" in report
+    assert f"- **prompt_fingerprint**：`{payload['prompt_fingerprint']}`" in report
+    assert f"- **run_count_per_group**：`{payload['run_count_per_group']}`" in report
+    assert (
+        f"| task_success_rate | {dom_success}/{len(dom_runs)}（100.0%） | "
+        f"{vision_success}/{len(vision_runs)}（100.0%） | 0 |"
+    ) in report
+    assert (
+        f"| step_success_rate | {dom_step_success}/{dom_step_total}（100%） | "
+        f"{vision_step_success}/{vision_step_total}（100%） | 0 个百分点 |"
+    ) in report
+    assert (
+        f"| task_success_rate | {dom_success}/{len(dom_runs)} | "
+        f"{vision_success}/{len(vision_runs)} | +0 |"
+    ) in summary
+    assert "| step_success_rate | 100% | 100% | +0% |" in summary
+
+
+def test_report_case_ids_belong_to_artifact():
+    """报告明确提到的 case ID 必须属于其链接 artifact 的顶层 case_ids。"""
+    artifact = _artifact_from_report()
+    payload = json.loads(artifact.read_text(encoding="utf-8"))
+
+    _validate_report_case_ids(_REPORT.read_text(encoding="utf-8"), payload)
+
+
+def test_unknown_report_case_id_is_rejected(tmp_path):
+    """发布前 CI 必须拒绝报告中不存在于 artifact 的 case ID。"""
+    temporary_report = tmp_path / "ablation_report.md"
+    temporary_report.write_text("报告明确提到 L99。", encoding="utf-8")
+
+    with pytest.raises(AssertionError, match="L99"):
+        _validate_report_case_ids(
+            temporary_report.read_text(encoding="utf-8"), {"case_ids": ["L01"]}
+        )

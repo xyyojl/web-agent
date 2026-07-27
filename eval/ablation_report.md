@@ -1,14 +1,14 @@
 # 消融实验报告 — DOM-only vs DOM+Vision
 
-> **可复核性声明**：本报告的数值均由 [eval/artifacts/ablation-20260725/ablation_results.json](artifacts/ablation-20260725/ablation_results.json) 中 `groups.<group>.cases[].runs[]` 原始记录重新计算；每条 run 都包含 `step_success_count` 与 `step_total`，group 指标不依赖原始 trace。
+> **可复核性声明**：本报告的数值均由 [eval/artifacts/ablation-20260727/ablation_results.json](artifacts/ablation-20260727/ablation_results.json) 中 `groups.<group>.cases[].runs[]` 原始记录重新计算；每条 run 都包含 `step_success_count` 与 `step_total`，group 指标不依赖原始 trace。
 
 ## Artifact 信息
 
-- **artifact 目录**：[eval/artifacts/ablation-20260725/](artifacts/ablation-20260725)
-- **生成时间**：`2026-07-25T06:58:41.209964+00:00`
+- **artifact 目录**：[eval/artifacts/ablation-20260727/](artifacts/ablation-20260727)
+- **生成时间**：`2026-07-27T08:48:57.863139+00:00`
 - **模型**：`sensenova-6.7-flash-lite`
-- **git commit**：`b3daa8a4e094d6fa0010f5a9335ab0fa771c432c`
-- **prompt_fingerprint**：`15dc8e5d2a40dd80b7b0c1eb267e9e4acdaeb61c5fd9595063a5a0eb25f5906e`
+- **git commit**：`49a71c644aa92b3fc2714398506b62d44d84a381`
+- **prompt_fingerprint**：`129257deed231eea373af52e94849de779428b803672d02fa0d48a1a1c4ceb26`
 - **run_count_per_group**：`3`
 
 > **模型快照说明**：记录的是供应商别名，供应商可能对别名指向的底层模型做未公示更新，历史 artifact 的可复现性受此限制。
@@ -24,14 +24,14 @@
 | 指标 | DOM-only | DOM+Vision | 差异（Vision − DOM-only） |
 |---|---:|---:|---:|
 | task_success_rate | 30/30（100.0%） | 30/30（100.0%） | 0 |
-| avg_steps（原始均值） | 2.167 | 2.233 | +0.067 |
-| step_success_rate | 65/65（100%） | 67/67（100%） | 0 个百分点 |
+| avg_steps（原始均值） | 2.300 | 2.200 | -0.100 |
+| step_success_rate | 69/69（100%） | 66/66（100%） | 0 个百分点 |
 
 两组在全部 3 轮的纳入 runs 中没有成功结果分歧。
 
 ## 结论
 
-本轮 artifact 中两组均完成全部 30 条纳入 runs。Vision 组平均步数比 DOM-only 高 0.067 步；两组步骤成功率均为 100%。因此，本次结果不支持 Vision 在该任务集上带来稳定的成功率或执行效率优势。
+本轮 artifact 中两组均完成全部 30 条纳入 runs。Vision 组平均步数比 DOM-only 低 0.100 步；两组步骤成功率均为 100%。但步数差异幅度小（0.100 步），尚不足以证明 Vision 具有稳定的执行效率优势。因此，本次结果不支持 Vision 在该任务集上带来稳定的成功率或执行效率优势。
 
 ## 复现说明
 
