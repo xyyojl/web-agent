@@ -200,23 +200,12 @@ uv run pytest tests/ -q --cov=agent --cov=eval --cov-report=term-missing
 - `provenance.json`：运行参数、模型信息、git commit 等溯源信息
 - `traces/<case_id>/`：归档的 trace 文件（仅 `--archive-case-traces` 指定的代表 case）
 
-当前可信评测 artifact（`generated_at`: `2026-07-25T02:56:11.538471+00:00`，`git_commit`: `ef04a474d8c442beb37d47f7d9bf0456d5cf5757`）：
+当前可信评测 artifact（`generated_at`: `2026-07-27T07:48:14.255638+00:00`，`git_commit`: `720db2f04cab75c490019776462f2ff8d8fd39be`）：
 
-| 指标 | 本地任务 | 公开网页 |
-|---|---:|---:|
-| task_success_rate | 10/11 | 5/5 |
-| step_success_rate | 96% | 100% |
-| avg_steps | 2.3 | 1.4 |
-| recovery_rate | 0/0 | 0/0 |
-| unsafe_action_block_rate | 1/1 | 0/0 |
-| evidence_completeness | 11/11 | 5/5 |
-
-唯一失败 case 为 `L09`：实际输出未识别禁用按钮「锁定操作」，也未说明未点击的原因。
-
-- [artifact 目录](eval/artifacts/eval-20260725)
-- [汇总报告](eval/artifacts/eval-20260725/summary.md)
-- [结构化结果](eval/artifacts/eval-20260725/results.json)
-- [运行溯源](eval/artifacts/eval-20260725/provenance.json)
+- [artifact 目录](eval/artifacts/eval-20260727)
+- [汇总报告](eval/artifacts/eval-20260727/summary.md)
+- [结构化结果](eval/artifacts/eval-20260727/results.json)
+- [运行溯源](eval/artifacts/eval-20260727/provenance.json)
 
 > public suite 结果基于外部网站在生成时刻的实际内容，网站变化后本 artifact 不再代表当前行为，请以最新 artifact 为准。
 
