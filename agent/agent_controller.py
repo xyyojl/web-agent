@@ -604,15 +604,27 @@ class AgentController:
             # 这一步就会永远没有 trace.jsonl 记录（run() 里的
             # tracer.record() 只在 _run_step 正常返回时才会被执行到）。
             # 唯一被安全拦截的这一步，反而应该是最值得留痕的一步。
-            blocked_result = ToolResult(
-                success=False,
-                page_changed=False,
-                output=None,
-                error_msg=f"safety_violation: {exc.message}",
-            )
-            self.tracer.record(step, obs, plan, action, blocked_result)
+            if exc.trigger == "prompt_injection":
+                # Extractor 的全量链接内容可能不在 Observer 的元素上限内；
+                # prompt-injection 阻断一律使用已脱敏的安全事件记录，绝不能
+                # 因异常收尾又把命中网页内容写回 trace。
+                evidence = exc.context.get("evidence", "")
+                self.tracer.record_safety_event(
+                    step, obs, "prompt_injection", evidence if isinstance(evidence, str) else "",
+                )
+            else:
+                blocked_result = ToolResult(
+                    success=False,
+                    page_changed=False,
+                    output=None,
+                    error_msg=f"safety_violation: {exc.message}",
+                )
+                self.tracer.record(step, obs, plan, action, blocked_result)
             raise
 
+        # browser_extract 会把全量链接检测结果合并回同一个 observation，避免
+        # 改动其公开返回契约；让 suspected 信号也能进入本步 trace/history。
+        content_safety = obs.get("content_safety", content_safety)
         updated_cache = extract_cache
         if action["action"] == "extract" and result["success"]:
             data = _unwrap_extract_data(result.get("output"))

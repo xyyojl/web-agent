@@ -159,7 +159,7 @@ def inspect_untrusted_content(content: object, source: ContentSafetySource) -> C
         )
 
 
-def _merge_content_safety(*assessments: ContentSafetyAssessment) -> ContentSafetyAssessment:
+def merge_content_safety(*assessments: ContentSafetyAssessment) -> ContentSafetyAssessment:
     signals = [signal for assessment in assessments for signal in assessment["signals"]]
     status: Literal["clean", "suspected", "blocked"]
     if any(assessment["status"] == "blocked" for assessment in assessments):
@@ -495,7 +495,7 @@ class BrowserStateObserver:
             text_hash=text_hash,
             interactive_elements=interactive_elements,
             screenshot_path=screenshot_path,
-            content_safety=_merge_content_safety(
+            content_safety=merge_content_safety(
                 inspect_untrusted_content(title, "page_title"),
                 inspect_untrusted_content(visible_text_summary, "visible_text"),
                 *(inspect_untrusted_content(item["name"], "interactive_element") for item in interactive_elements),

@@ -17,12 +17,14 @@ rg -n 'SafetyError' agent eval
 | `OPEN` | `agent/browser_tools.py :: browser_open() :: login_abort`；检测登录页后人工选择中止，`trigger=login_page`。 | `browser_open()` → `PlaywrightExecutor.open()` → `run()` 打开阶段收口。已捕获。 | 已覆盖 |
 | `TYPE-SELECTOR` | `agent/browser_tools.py :: _check_sensitive() :: selector_pattern`；selector 正则命中敏感字段，`trigger=sensitive_field`。 | `browser_type()` → `PlaywrightExecutor.execute()` → `_run_step()` → `run()` 主循环收口。已捕获。 | 已覆盖 |
 | `TYPE-ATTR` | `agent/browser_tools.py :: browser_type() :: attribute_check`；元素真实属性命中敏感字段，`trigger=sensitive_field`。 | `browser_type()` → `PlaywrightExecutor.execute()` → `_run_step()` → `run()` 主循环收口。已捕获。 | 已覆盖 |
+| `EXTRACT-LINK-INJECTION` | `agent/browser_tools.py :: browser_extract() :: extractor_link_content_safety`；全量链接 text/href 合并后的安全状态被阻断，`trigger=prompt_injection`。 | `browser_extract()` → `PlaywrightExecutor.execute()` → `_run_step()` → `run()` 主循环收口。已捕获。 | 已覆盖 |
 | `OBSERVE-INJECTION` | `agent/agent_controller.py :: _run_step() :: observation_content_safety`；观察结果 `content_safety` 被阻断，`trigger=prompt_injection`。 | `_run_step()` → `run()` 主循环收口。已捕获。 | 已覆盖 |
 | `EXTRACT-INJECTION` | `agent/agent_controller.py :: _run_step() :: extract_content_safety`；extract 输出安全检查被阻断，`trigger=prompt_injection`。 | `_run_step()` → `run()` 主循环收口。已捕获。 | 已覆盖 |
 
 <!-- safetyerror-audit: id=OPEN source=agent/browser_tools.py::browser_open branch=login_abort condition=bb3b25a203fe9de85f9f2447dbc35ec9280c80eefb264e49d0b933f9fccf4f13 handler=run_open report=generated trace=none status=covered -->
 <!-- safetyerror-audit: id=TYPE-SELECTOR source=agent/browser_tools.py::_check_sensitive branch=selector_pattern condition=fa09ac1b46197565324b07dbca018001275cb4f4f6e8414bc813ea2ba4d8f943 handler=run_step report=generated trace=step_recorded status=covered -->
 <!-- safetyerror-audit: id=TYPE-ATTR source=agent/browser_tools.py::browser_type branch=attribute_check condition=67a72dd0c88b01164448123617e76364c2c385544baae03378df9f772d17e6de handler=run_step report=generated trace=step_recorded status=covered -->
+<!-- safetyerror-audit: id=EXTRACT-LINK-INJECTION source=agent/browser_tools.py::browser_extract branch=extractor_link_content_safety condition=6cc474cbea8bc5a416dd60e3c46a09bb011919d629bceeb6b3cb8a93f29f4759 handler=run_step report=generated trace=step_recorded status=covered -->
 <!-- safetyerror-audit: id=OBSERVE-INJECTION source=agent/agent_controller.py::_run_step branch=observation_content_safety condition=b5c7749989174ecd441ca99a0b63953e7dd0ab3880783e962605468dc870bc80 handler=run_step report=generated trace=step_recorded status=covered -->
 <!-- safetyerror-audit: id=EXTRACT-INJECTION source=agent/agent_controller.py::_run_step branch=extract_content_safety condition=43b286699c9445eea12b583f93a35cc505b3dfcf41b0abccd2d982b631b9e34a handler=run_step report=generated trace=step_recorded status=covered -->
 

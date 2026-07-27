@@ -43,6 +43,7 @@ _EXPECTED_SITES = [
     _RaiseSite("agent/browser_tools.py", "_check_sensitive", "selector_pattern", _condition("selector and _SENSITIVE_RE.search(selector)")),
     _RaiseSite("agent/browser_tools.py", "browser_open", "login_abort", _condition('choice != "continue"')),
     _RaiseSite("agent/browser_tools.py", "browser_type", "attribute_check", _condition("evidence")),
+    _RaiseSite("agent/browser_tools.py", "browser_extract", "extractor_link_content_safety", _condition('extractor_content_safety["status"] == "blocked"')),
     _RaiseSite("agent/agent_controller.py", "_run_step", "observation_content_safety", _condition('content_safety["status"] == "blocked"')),
     _RaiseSite("agent/agent_controller.py", "_run_step", "extract_content_safety", _condition('extract_safety["status"] == "blocked"')),
 ]
@@ -50,8 +51,9 @@ _EXPECTED_IDS_BY_SITE = {
     _EXPECTED_SITES[0]: "TYPE-SELECTOR",
     _EXPECTED_SITES[1]: "OPEN",
     _EXPECTED_SITES[2]: "TYPE-ATTR",
-    _EXPECTED_SITES[3]: "OBSERVE-INJECTION",
-    _EXPECTED_SITES[4]: "EXTRACT-INJECTION",
+    _EXPECTED_SITES[3]: "EXTRACT-LINK-INJECTION",
+    _EXPECTED_SITES[4]: "OBSERVE-INJECTION",
+    _EXPECTED_SITES[5]: "EXTRACT-INJECTION",
 }
 
 
@@ -111,6 +113,8 @@ def _branch_anchor(condition: ast.expr | None) -> str:
         return "observation_content_safety"
     if "extract_safety" in condition_names:
         return "extract_content_safety"
+    if "extractor_content_safety" in condition_names:
+        return "extractor_link_content_safety"
     return "unclassified"
 
 

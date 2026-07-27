@@ -22,7 +22,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 from agent.config import AgentConfig
 from agent.exceptions import BrowserError, LLMError, SafetyError
 from agent.llm_client import LLMClient, LLMOutputRetry
-from agent.observer import BrowserStateObserver
+from agent.observer import BrowserStateObserver, inspect_untrusted_content, merge_content_safety
 from agent.prompts import EXTRACTOR_SYSTEM, EXTRACTOR_USER_TMPL, format_untrusted_page_content
 from agent.tracer import TraceLogger
 from agent.types import ContentSafetyAssessment, ObserveResult, ToolResult
@@ -629,27 +629,42 @@ def _parse_extract_response(message: Message) -> object:
         raise LLMOutputRetry(f"LLM 输出无法解析为 JSON（输出长度={len(raw_output)}）: {exc}") from exc
 
 
-async def _format_links_info(page) -> str:
-    """抓取页面上所有可见 <a> 标签的 text/href，渲染成供 Extractor 阅读的文本块。
+def _content_safety_evidence(assessment: ContentSafetyAssessment) -> str:
+    """构造仅含规则、来源与哈希的安全证据，绝不包含网页原文。"""
+    return json.dumps({"signals": assessment["signals"]}, ensure_ascii=False, sort_keys=True)
+
+
+async def _format_links_info(page) -> tuple[str, ContentSafetyAssessment]:
+    """抓取并检测页面上所有可见 <a> 的 text/href，渲染为 Extractor 数据块。
 
     抓取失败（页面异常/超时）时静默降级返回空字符串，不影响抽取主流程——
     没有链接列表时 Extractor 退回到"看不到就填 null"的原有行为，
     比让整个 extract 工具失败更稳妥。
+
+    同一次 page.evaluate() 取得的全量链接既用于 Prompt，也逐字段交给
+    inspect_untrusted_content()：不能让 Observer 的元素数量上限成为
+    Extractor 链接内容的安全检测盲区。
     """
     try:
         raw_links: list[dict] = await page.evaluate(_EXTRACT_LINKS_JS)
     except PlaywrightError:
-        return ""
+        return "", ContentSafetyAssessment(status="clean", signals=[])
 
     if not raw_links:
-        return ""
+        return "", ContentSafetyAssessment(status="clean", signals=[])
 
     lines = ["页面链接列表（text 与 href 均为真实属性，抽取链接相关字段时必须从此处原样取值，不得编造）："]
+    link_assessments: list[ContentSafetyAssessment] = []
     for item in raw_links:
         text = (item.get("text") or "").strip() or "(无文本)"
         href = item.get("href")
+        # 每一个会进入 Prompt 的 text / href 都必须按其实际来源独立检测。
+        link_assessments.extend((
+            inspect_untrusted_content(text, "interactive_element"),
+            inspect_untrusted_content(href, "interactive_href"),
+        ))
         lines.append(f'  - text="{text}" href={href!r}')
-    return "\n".join(lines)
+    return "\n".join(lines), merge_content_safety(*link_assessments)
 
 
 async def browser_extract(
@@ -687,13 +702,30 @@ async def browser_extract(
                 error_msg=f"观察页面失败，无法抽取: {exc}",
             )
 
+    links_info, links_content_safety = await _format_links_info(page)
+    extractor_content_safety = merge_content_safety(
+        obs.get("content_safety", ContentSafetyAssessment(status="clean", signals=[])),
+        links_content_safety,
+    )
+    # browser_extract 是唯一能看到全量链接的既有路径；回写合并结果使上层
+    # trace / history 能带上 suspected 信号，且不需要改变公开函数签名。
+    obs["content_safety"] = extractor_content_safety
+    if extractor_content_safety["status"] == "blocked":
+        raise SafetyError(
+            "检测到网页内容指令注入，拒绝继续执行",
+            trigger="prompt_injection",
+            evidence=_content_safety_evidence(extractor_content_safety),
+        )
+
     base_prompt = EXTRACTOR_USER_TMPL.format(
         instruction=instruction,
         page_content=format_untrusted_page_content({
             "title": obs["title"],
             "visible_text_summary": obs["visible_text_summary"],
-            "links_info": await _format_links_info(page),
-            "content_safety": obs.get("content_safety", ContentSafetyAssessment(status="clean", signals=[])),
+            "links_info": links_info,
+            # 此字段由程序生成；suspected 时将规则元数据带入 Prompt，但不会
+            # 复制原始命中内容，也不会删掉任何合法链接。
+            "content_safety": extractor_content_safety,
         }),
     )
 
