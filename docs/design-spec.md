@@ -968,7 +968,7 @@ groups.<group>.cases[].trace_dir
   - L11 若运行，必须位于 `excluded_case_ids`，不参与 avg_steps。
   - 报告表中 DOM-only / Vision 的分母与 artifact 一致。
 - 负向验证：
-  - 报告引用一个未出现在 artifact 的 case ID 时，生成过程必须失败。
+  - 报告引用一个未出现在 artifact 的 case ID 时，报告发布前 CI 校验必须失败。
   - 两组 case ID 集不一致时，必须失败，禁止输出差异结论。
 - 回归检查：
   - DOM-only 与 Vision 的唯一运行变量仍是 `vision`；trace 子目录隔离保持不变。
