@@ -26,3 +26,12 @@ def test_tests_workflow_runs_for_every_push_and_pull_request():
         event_block = _event_block(workflow, event)
         assert "branches:" not in event_block
         assert "branches-ignore:" not in event_block
+
+
+def test_workflow_checks_pr_trace_archive_rationale():
+    """归档 trace 的 PR 必须执行理由校验脚本。"""
+    workflow = _WORKFLOW.read_text(encoding="utf-8")
+
+    assert "artifact-archive-rationale:" in workflow
+    assert "if: github.event_name == 'pull_request'" in workflow
+    assert ".github/scripts/check_artifact_archive_rationale.py" in workflow

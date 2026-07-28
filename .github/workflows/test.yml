@@ -25,6 +25,29 @@ on:
   pull_request:
 
 jobs:
+  artifact-archive-rationale:
+    name: Artifact Archive Rationale
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Validate trace archive rationale
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          python .github/scripts/check_artifact_archive_rationale.py \
+            --base-sha "$BASE_SHA" \
+            --head-sha "$HEAD_SHA" \
+            --pr-body-file "$RUNNER_TEMP/pr-body.md"
+
   unit-tests:
     name: Unit Tests
     runs-on: ubuntu-latest

@@ -261,8 +261,15 @@ uv run python eval/run_ablation.py --suite local \
 
 **仓库体积治理**：
 
-- 单次 `--archive-case-traces` 归档的 case 数量建议不超过 5 个，且需在 PR 描述中说明归档理由。
+- 单次 `--archive-case-traces` 归档的 case 数量建议不超过 5 个。修改
+  `eval/artifacts/**/traces/**` 的 PR 必须填写 PR 模板的 **Artifact archive rationale** 栏目；CI 会校验 case ID 与变更目录完全一致，以及必要性、截图范围及 robots/ToS 与第三方数据风险核验均已说明。
 - `eval/artifacts/` 下超过 90 天且未被 README 引用的历史 artifact，允许在后续清理性 PR 中整体删除（不视为破坏可复核性，因为 README 只应引用当前有效 artifact）。
+
+**当前归档 trace 的审计理由**（`eval/artifacts/eval-20260727/traces/`）：
+
+- `L01`：代表文本抽取成功路径；`L03`：代表页面交互与状态变化路径；`L11`：敏感字段写入被安全机制拦截的回归证据。
+- 共 3 个 case，低于单次归档建议上限 5 个；三者均含用于复核的步骤截图。
+- 三个 case 均运行于仓库提供的 `localhost` 静态 fixture，robots/ToS 外站访问核验不适用；已按归档前检查流程核验 trace 与截图不含第三方页面数据。
 
 **公开网站访问礼貌性与合规性**：
 
