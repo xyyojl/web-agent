@@ -2,9 +2,12 @@
 
 本目录保存 Web Agent 的受版本控制评审输入，而非运行时产物。
 
-- 制定基线 commit：`85ff3095f8dff448ac50c0bb58c0951f0d0b514b`
-- 基线用途：后续设计、实现与复核均以该可达提交为代码基线；文档首次纳入
-  版本控制时的内容与此基线对应。
+- 制定基线 commit：`0d8a3c8fe23517f6409e8423b54b6d848dd5c7b0`
+- 基线用途：二轮复核以前述冻结点为代码、设计与实现基线。
+- 更新原因：已完成安全修复、评测 artifact 更新，并修订 `design-spec.md` 中
+  report case-ID 校验的发布前 CI 边界。
+- 首轮文档首次纳入版本控制时的历史基线：
+  `85ff3095f8dff448ac50c0bb58c0951f0d0b514b`。
 - 受控输入：`prd.md`、`tech-spec.md`、`arch-design.md`、`design-spec.md`、
   `task-breakdown.md`，以及 `review/review-report-round-1.md` 与 `review/` 下的
   审计记录。
