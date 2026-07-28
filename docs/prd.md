@@ -92,7 +92,7 @@ Agent 操作浏览器的最小工具集，每个工具有明确的输入输出�
 | --- | --- |
 | url | 当前页面 URL |
 | title | 页面 title 标签内容 |
-| visible_text_summary | 可见文本前 500 字，去除脚本和样式 |
+| visible_text_summary | 可见文本前 3000 字，去除脚本和样式 |
 | interactive_elements | 交互元素列表：{role, name, selector}，最多 20 条 |
 | screenshot_path | 截图保存路径，每步自动生成 |
 

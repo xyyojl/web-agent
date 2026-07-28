@@ -61,7 +61,7 @@ L6 评测层
 系统按职责分为七层（L0~L6），每层只做一件事，层间通过 TypedDict 数据结构单向传递：
 
 *   **L0 编排层 · AgentController**：系统唯一入口与主循环控制器。管理任务生命周期、最大重试次数、多重终止条件判定（Done / Max Steps / Max Fail / Safety Blocked），协调所有子组件，不包含业务逻辑。
-*   **L1 感知层 · BrowserStateObserver**：从浏览器提取结构化页面状态——URL、Title、可见文本摘要（3000 字）、交互元素列表（≤20 条）、截图路径，包装为 `ObserveResult` 喂给 LLM。
+*   **L1 感知层 · BrowserStateObserver**：从浏览器提取结构化页面状态——URL、Title、可见文本摘要（默认最多 3000 字，可由 `WEBAGENT_OBS_TEXT_LIMIT` 覆盖）、交互元素列表（≤20 条）、截图路径，包装为 `ObserveResult` 喂给 LLM。
 *   **L2 推理层 · WebPlanner**：分析任务目标与当前页面状态，输出自然语言行动计划（`plan: str`），说明意图但不指定 selector。
 *   **L3 决策层 · ActionSelector**：基于 Planner 的计划做 Tool Calling，输出严格格式的结构化动作 `LLMAction`（action/selector/text/value/reason）。与 L2 拆为两次独立 LLM 调用，职责分离（推理需宽松格式、决策需严格 JSON，合并会互相干扰）。
 *   **L4 执行层 · PlaywrightExecutor + BrowserTools**：将 LLMAction 翻译为 Playwright 底层浏览器操作，三级 selector 降级（CSS → get_by_text → get_by_role），返回 `ToolResult`。
@@ -72,7 +72,7 @@ L6 评测层
 
 | 决策 | 选项 | 选择 | 理由 |
 |---|---|---|---|
-| 观察层传什么给 LLM | 完整 HTML / 结构化摘要 | 结构化摘要 | 完整 HTML 可达 100k+ token 成本高延迟大；LLM 只需"能看到什么 + 能点什么"，摘要压到 1~2k token |
+| 观察层传什么给 LLM | 完整 HTML / 结构化摘要 | 结构化摘要 | 完整 HTML 可达 100k+ token、成本高且延迟大；默认最多 3000 字的摘要保留更多页面上下文，但 token 消耗随文本语言和内容变化，需在覆盖率与延迟/费用间取舍，可用 `WEBAGENT_OBS_TEXT_LIMIT` 下调或上调 |
 | Planner 与 Selector 合并还是拆开 | 一次 LLM 调用 / 两次独立调用 | 两次独立调用 | 推理需宽松格式、Tool Calling 需严格 JSON，合并会让 Prompt 职责混乱；拆开后各自可独立优化 |
 | 安全拦截靠 LLM 还是代码 | Prompt 告知 / 工具层代码拦截 | 工具层代码拦截 | LLM Prompt 遵从非 100% 可靠，不能作安全保障；`browser_type` 命中敏感正则即抛 `SafetyError`，确定性不可绕过 |
 
@@ -132,7 +132,7 @@ uv run python main.py --task "找到页面上的版本号" --url "http://localho
 | `--url`（必填） | 任务起始页面 URL | — |
 | `--task-id` | 可选的任务标识，写入 `report.json` 的 `task_id` 字段（如批量脚本里按 `"L03"` 这类 case id 关联单次 CLI 运行） | 不传则为 `null` |
 | `--vision` | 开启视觉模态（截图随观察结果一起喂给 LLM） | 不传则沿用 `AgentConfig`/环境变量配置 |
-| `--model` | 覆盖使用的模型名 | `AgentConfig.model`（`claude-sonnet-4-6`） |
+| `--model` | 覆盖本次运行的模型名 | 未覆盖时为 `AgentConfig.model`（默认 `claude-sonnet-4-6`）；环境变量 `WEBAGENT_MODEL` 也可覆盖默认 |
 | `--max-steps` | 覆盖单任务最大步数 | `AgentConfig.max_steps`（15） |
 | `--max-fail` | 覆盖允许的连续失败次数 | `AgentConfig.max_fail`（3） |
 | `--trace-dir` | 覆盖 trace 输出根目录 | `traces/` |
@@ -200,12 +200,14 @@ uv run pytest tests/ -q --cov=agent --cov=eval --cov-report=term-missing
 - `provenance.json`：运行参数、模型信息、git commit 等溯源信息
 - `traces/<case_id>/`：归档的 trace 文件（仅 `--archive-case-traces` 指定的代表 case）
 
-当前可信评测 artifact（`generated_at`: `2026-07-27T07:48:14.255638+00:00`，`git_commit`: `720db2f04cab75c490019776462f2ff8d8fd39be`）：
+当前可信评测 artifact（`generated_at`: `2026-07-27T07:48:14.255638+00:00`）：
 
 - [artifact 目录](eval/artifacts/eval-20260727)
 - [汇总报告](eval/artifacts/eval-20260727/summary.md)
 - [结构化结果](eval/artifacts/eval-20260727/results.json)
 - [运行溯源](eval/artifacts/eval-20260727/provenance.json)
+
+> 模型口径：`AgentConfig.model` 的默认值是 `claude-sonnet-4-6`，不代表每份 artifact 的实际运行模型。当前 artifact 的实际 `model` 为`sensenova-6.7-flash-lite`，以其 [provenance](eval/artifacts/eval-20260727/provenance.json) 为准；该记录描述历史运行，不宣称模型快照已完全固定。评测结论、指标和运行参数均只应从上述 artifact 文件读取，不另行手工维护数字。
 
 > public suite 结果基于外部网站在生成时刻的实际内容，网站变化后本 artifact 不再代表当前行为，请以最新 artifact 为准。
 
@@ -287,7 +289,7 @@ uv run python eval/run_ablation.py --suite local \
 
 ## 🛠 技术栈
 
-*   **Core LLM**: Anthropic Claude (claude-sonnet-4-6)
+*   **LLM Client**: Anthropic Messages API client；默认模型配置为 `claude-sonnet-4-6`，可由运行配置覆盖
 *   **Automation**: Playwright (Python)
 *   **Environment**: Python 3.11+, uv, dotenv
 *   **Testing & Mocking**: pytest, pytest-asyncio

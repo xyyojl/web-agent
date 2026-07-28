@@ -14,7 +14,7 @@
 | --- | --- |
 | **上游文档** | Web Agent PRD v1.0 → Tech Spec v2.0（当前） |
 | **文档目标** | 明确技术选型、模块接口、目录结构、数据格式、开发里程碑 |
-| **技术栈** | Python 3.11 · Playwright · Claude API (claude-sonnet-4-6) · JSON / JSONL |
+| **技术栈** | Python 3.11 · Playwright · Anthropic Messages API client（默认模型 `claude-sonnet-4-6`，可由运行配置覆盖）· JSON / JSONL |
 | **运行环境** | 本地开发机（macOS / Linux），无需云端部署 |
 | **预计代码量** | ~800 行 Python（不含测试 HTML 页面） |
 | **关联里程碑** | M1 工具封装 → M2 本地 Eval → M3 公开网页 → M4 多模态对比 |
@@ -26,7 +26,7 @@
 | **模块** | **选型** | **选择理由** | **未选方案** |
 | --- | --- | --- | --- |
 | **浏览器自动化** | Playwright (Python) | 原生异步支持；可访问性树 API 完善；文档质量高；截图稳定 | Selenium（同步为主，selector 脆弱） |
-| **LLM** | Claude API claude-sonnet-4-6 | 工具调用格式规范；长上下文处理能力强；JSON 输出稳定 | GPT-4o（可替换，接口兼容） |
+| **LLM** | Anthropic Messages API client；默认模型 `claude-sonnet-4-6` | 工具调用格式规范；长上下文处理能力强；JSON 输出稳定；实际模型名可由运行配置覆盖 | 以 artifact provenance 记录每次实际运行模型 |
 | **Agent 框架** | 自写 Loop （无框架） | 面试可完整讲清楚；无黑盒依赖；调试链路透明；代码量可控 | LangChain / LlamaIndex（隐藏细节，面试不易深讲） |
 | **数据格式** | JSON / JSONL | 人类可读；无需额外依赖；天然支持逐行追加（trace） | SQLite（过重） |
 | **HTTP 本地服务** | Python http.server | 零依赖，一行启动，eval 复现稳定 | Flask（多余） |
@@ -56,7 +56,7 @@ pytest-asyncio>=0.23    # 异步测试支持
 | **#** | **原则** | **含义与体现** |
 | --- | --- | --- |
 | **P1** | 透明优于黑盒 (Transparent over Black-box) | 自写 Agent Loop 而非使用 LangChain；每步记录 reason 字段暴露 LLM 决策链；所有模块输入输出均为可读 JSON |
-| **P2** | 最小信息原则 (Minimum Viable Context) | Observer 不传完整 HTML，只提取可见文本摘要（500 字）+ 交互元素（20 条）；控制每次 LLM 调用的 token 量在 2k 以内 |
+| **P2** | 最小信息原则 (Minimum Viable Context) | Observer 不传完整 HTML，只提取可见文本摘要（默认最多 3000 字）+ 交互元素（20 条）；字符数不能换算为固定 token，较大上限提升页面覆盖率但增加 prompt token、延迟与费用，可由 `WEBAGENT_OBS_TEXT_LIMIT` 覆盖 |
 | **P3** | 失败可追溯 (Failure Traceability) | 每步强制截图 + trace.jsonl；失败步骤必存截图；reason 字段记录决策意图；任务结束生成 report.json 汇总 |
 | **P4** | 安全默认拒绝 (Secure by Default) | 敏感字段在工具层拦截，不依赖 LLM 判断；检测到登录表单立即暂停并 ask_human；高风险动作不可绕过 |
 | **P5** | 模块边界清晰 (Clear Module Boundaries) | 每个模块只有一个职责；模块间通过 TypedDict 传递数据，不共享状态；AgentController 是唯一的编排入口 |
@@ -162,7 +162,7 @@ web_agent/
 class ObserveResult(TypedDict):
     url:                  str
     title:                str
-    visible_text_summary: str          # 前 500 字可见文本
+    visible_text_summary: str          # 默认最多 3000 字可见文本
     interactive_elements: list[Element] # 最多 20 条
     screenshot_path:      str
 class Element(TypedDict):
@@ -225,9 +225,9 @@ async def observe(page: Page) -> ObserveResult:
     # 1. 基础信息
     url   = page.url
     title = await page.title()
-    # 2. 可见文本摘要（前 500 字，去脚本/样式）
+    # 2. 可见文本摘要（默认最多 3000 字，去脚本/样式；可由配置覆盖）
     text  = await page.evaluate(EXTRACT_VISIBLE_TEXT_JS)
-    summary = text[:500]
+    summary = text[:config.obs_text_limit]
     # 3. 交互元素（优先级：button > link > input > select）
     elements = await page.evaluate(EXTRACT_ELEMENTS_JS)   # 最多 20 条
     # 4. 截图
@@ -241,7 +241,7 @@ async def observe(page: Page) -> ObserveResult:
 
 > **⚠️ 为什么不传 HTML**
 >
-> 不传完整 HTML 的原因：一个普通网页 HTML 可达 100k+ token，而 LLM 决策真正需要的信息只有可见文本和可交互元素。结构化摘要将 token 量压缩到 1~2k，显著降低延迟和成本。
+> 不传完整 HTML 的原因：一个普通网页 HTML 可达 100k+ token，而 LLM 决策真正需要的信息只有可见文本和可交互元素。结构化摘要默认最多保留 3000 字符，token 量仍取决于语言、文本内容和交互元素数量；它避免完整 HTML 的无界输入，并允许通过 `WEBAGENT_OBS_TEXT_LIMIT` 在页面覆盖率与延迟、成本间调整。
 
 ### 4.4 AgentController 接口（C0）
 
@@ -483,7 +483,7 @@ class AgentConfig:
     max_fail:         int   = 3                    # 连续失败上限
     step_delay:       float = 0.5                  # 步间延迟（秒）
     obs_max_elements: int   = 20                   # Observer 最多元素数
-    obs_text_limit:   int   = 500                  # 可见文本截断字数
+    obs_text_limit:   int   = 3000                 # 可见文本截断字数
     llm_timeout:      int   = 30                   # LLM 调用超时（秒）
     browser_timeout:  int   = 15000                # 浏览器操作超时（ms）
     llm_retry:        int   = 3                    # LLM 失败重试次数
@@ -496,8 +496,9 @@ class AgentConfig:
 # .env.example
 
 ANTHROPIC_API_KEY=<configure-outside-repository>    # 必填
-AGENT_MODEL=claude-sonnet-4-6   # 可选，覆盖 AgentConfig.model
-AGENT_MAX_STEPS=15              # 可选，覆盖 AgentConfig.max_steps
+WEBAGENT_MODEL=claude-sonnet-4-6       # 可选，覆盖 AgentConfig.model
+WEBAGENT_OBS_TEXT_LIMIT=3000           # 可选，覆盖可见文本摘要字符上限
+WEBAGENT_MAX_STEPS=15            # 可选，覆盖 AgentConfig.max_steps
 LOCAL_SERVER_PORT=8080          # 本地测试 HTML 服务端口
 ```
 
@@ -565,7 +566,7 @@ prompts.py 集中管理所有 Prompt 模板，按调用方分区，不在业务�
 | **面试问题** | **回答要点（基于本技术方案）** |
 | --- | --- |
 | 为什么不用 LangChain？ | 自写 Loop 让架构透明；面试可以完整讲清楚每一步；没有黑盒；代码量可控，容易维护 |
-| 观察层为什么不传 HTML？ | 完整 HTML 可达 100k+ token，成本高延迟大；结构化摘要只需 1~2k token；LLM 不需要 CSS/script，只需可见文本和交互元素 |
+| 观察层为什么不传 HTML？ | 完整 HTML 可达 100k+ token，成本高延迟大；结构化摘要默认最多 3000 字符，token 量随内容变化；LLM 不需要 CSS/script，只需可见文本和交互元素，并可用 `WEBAGENT_OBS_TEXT_LIMIT` 调整取舍 |
 | Selector 失效怎么处理？ | 三级降级：CSS selector → get_by_text() → get_by_role()；trace 记录使用了哪一级；降级本身是面试话题 |
 | 怎么判断任务成功？ | 四种 verify_mode：精确匹配 / 包含匹配 / JSON schema 验证 / LLM-as-Judge；不同任务用不同策略，权衡准确性和成本 |
 | Trace 有什么用？ | 每步记录 action、reason、screenshot；失败时可逐步回放；reason 字段实现轻量 CoT；面试可展示具体失败案例 |

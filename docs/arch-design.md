@@ -86,7 +86,7 @@
 
 | **步** | **动作** | **数据** | **说明** |
 | --- | --- | --- | --- |
-| **①** | 感知 | Page → ObserveResult | Observer 从 Playwright Page 提取 URL、Title、可访问性树、可见文本（500字）、截图 |
+| **①** | 感知 | Page → ObserveResult | Observer 从 Playwright Page 提取 URL、Title、可访问性树、可见文本（默认最多 3000 字，可由 `WEBAGENT_OBS_TEXT_LIMIT` 覆盖）、截图 |
 | **②** | 推理 | task + ObserveResult → plan | WebPlanner 调用 LLM，输出自然语言行动计划，说明意图，不指定 selector |
 | **③** | 决策 | plan + ObserveResult → LLMAction | ActionSelector 通过 Tool Calling 输出结构化动作 JSON，包含 action/selector/text/value/reason |
 | **④** | 执行 | LLMAction → ToolResult | PlaywrightExecutor 调用对应 BrowserTools 函数，三级 selector 降级，返回 success/page_changed |
@@ -113,8 +113,8 @@
 | --- | --- |
 | **背景** | LLM 需要感知页面状态才能决策，最直接的方式是传完整 HTML |
 | **选项** | A. 完整 HTML B. 可访问性树 C. 结构化摘要（可见文本 + 交互元素列表） |
-| **选择** | C — 可见文本（500字）+ 交互元素（≤20条）+ 截图路径 |
-| **理由** | 完整 HTML 可达 100k+ token，成本高延迟大；LLM 真正需要的只是「能看到什么」和「能点什么」；结构化摘要将 token 压缩到 1~2k |
+| **选择** | C — 可见文本（默认最多 3000 字）+ 交互元素（≤20条）+ 截图路径 |
+| **理由** | 完整 HTML 可达 100k+ token，成本高延迟大；LLM 真正需要的只是「能看到什么」和「能点什么」。3000 字上限提升页面覆盖率，但 token 消耗取决于内容和语言，需在覆盖率与延迟/费用间取舍；可由 `WEBAGENT_OBS_TEXT_LIMIT` 覆盖 |
 | **取舍** | 可能丢失 HTML 中隐藏的信息；通过加截图（多模态扩展）补偿视觉信息损失 |
 
 **ADR-03 Planner 和 ActionSelector 拆成两次 LLM 调用**
@@ -200,7 +200,7 @@
 | --- | --- | --- |
 | **运行环境** | 本地单机运行，不依赖云端 | 无需考虑分布式、负载均衡、多实例并发 |
 | **浏览器实例** | 单一 BrowserContext，顺序执行 | 不支持并行任务；多任务需串行调度 |
-| **LLM 接口** | Anthropic API（claude-sonnet-4-6），同步调用 | 网络延迟不可控；需 retry 机制；不可本地推理 |
+| **LLM 接口** | Anthropic Messages API client（默认模型 `claude-sonnet-4-6`，可由运行配置覆盖） | 网络延迟不可控；需 retry 机制；不可本地推理 |
 | **数据持久化** | 本地 JSON / JSONL 文件，无数据库 | 不支持跨会话查询；trace 文件需手动清理 |
 | **Python 版本** | Python 3.11+，全异步（asyncio） | 同步代码混入会阻塞事件循环；需统一 async/await |
 
@@ -320,7 +320,7 @@ CLEANUP ──► [结束]
 | **本地进程 （Python asyncio）** | AgentController 所有子组件 TraceLogger | 主程序，单进程单线程异步执行；所有业务逻辑在这里运行 |
 | **本地进程 （Playwright）** | BrowserTools PlaywrightExecutor | Playwright 以子进程方式管理 Chromium；通过 CDP（Chrome DevTools Protocol）控制浏览器 |
 | **本地浏览器 （Chromium）** | 浏览器内核 （无头模式） | Playwright 启动的无头 Chromium 实例；负责页面渲染、JS 执行、网络请求 |
-| **远程 API （HTTPS）** | Anthropic API （claude-sonnet-4-6） | WebPlanner 和 ActionSelector 通过 HTTPS 调用；网络延迟是主要性能瓶颈；需 API Key |
+| **远程 API （HTTPS）** | Anthropic Messages API client（默认模型 `claude-sonnet-4-6`，可由运行配置覆盖） | WebPlanner 和 ActionSelector 通过 HTTPS 调用；网络延迟是主要性能瓶颈；需 API Key |
 | **本地文件系统** | traces/ 目录 .env 文件 | TraceLogger 写入 trace.jsonl / report.json / step-N.png；.env 存储 API Key（不提交 git） |
 | **本地 HTTP 服务 （可选）** | python -m http.server （eval 用） | 为本地测试 HTML 页面提供 HTTP 服务；eval 阶段启动，生产环境不需要 |
 
@@ -402,7 +402,7 @@ CLEANUP ──► [结束]
 >
 > 「编排层只有一个 AgentController，是唯一的入口，负责协调所有子组件和管理生命周期，不包含业务逻辑。」
 >
-> 「感知层的 BrowserStateObserver 负责从浏览器提取结构化的页面状态，包括 URL、Title、可访问性树、可见文本摘要和截图路径。这里有个设计决策——我没有直接传完整 HTML 给 LLM，因为 HTML 可能有几十万 token，而 LLM 真正需要的只是能看到什么和能点什么，所以我把信息压缩到 1~2k token。」
+> 「感知层的 BrowserStateObserver 负责从浏览器提取结构化的页面状态，包括 URL、Title、可访问性树、可见文本摘要和截图路径。这里有个设计决策——我没有直接传完整 HTML 给 LLM，因为 HTML 可能有几十万 token，而 LLM 真正需要的只是能看到什么和能点什么。摘要默认最多 3000 字符，实际 token 量随内容和语言变化，可按页面覆盖率与延迟、费用取舍用 `WEBAGENT_OBS_TEXT_LIMIT` 调整。」
 >
 > 「推理层和决策层我拆成了两次 LLM 调用。Planner 先输出自然语言的行动计划，说清楚意图；ActionSelector 再基于这个计划做 Tool Calling，输出严格格式的动作 JSON。拆分的原因是两者的 Prompt 约束不一样，合在一起会互相干扰。」
 >
@@ -415,7 +415,7 @@ CLEANUP ──► [结束]
 | **面试官问** | **回答要点（基于架构决策）** |
 | --- | --- |
 | **为什么不用 LangChain？** | ADR-01：自写 Loop 让架构透明，面试能讲清楚每步；没有黑盒；代码量可控。LangChain 适合快速原型，不适合需要展示工程深度的场景 |
-| **观察层为什么不传 HTML？** | ADR-02：完整 HTML 可达 100k+ token，成本高延迟大；LLM 只需要「可见文本 + 可交互元素」；结构化摘要将 token 压缩到 1~2k |
+| **观察层为什么不传 HTML？** | ADR-02：完整 HTML 可达 100k+ token，成本高延迟大；LLM 只需要「可见文本 + 可交互元素」；结构化摘要默认最多 3000 字符，实际 token 量随内容变化，可用 `WEBAGENT_OBS_TEXT_LIMIT` 调整 |
 | **Planner 和 Selector 为什么拆开？** | ADR-03：推理需要宽松格式，Tool Calling 需要严格 JSON；合并会导致 Prompt 职责混乱；拆分后各自可以独立优化 |
 | **Selector 失效了怎么处理？** | ADR-04：三级降级（CSS → 文本 → role），trace 记录使用了哪一级。降级本身是面试话题，体现对 Playwright 的了解 |
 | **怎么保证不操作敏感数据？** | ADR-05：不依赖 LLM 判断，在工具层代码里用正则拦截，抛 SafetyError，不可绕过。LLM Prompt 遵从不是 100% 可靠 |
