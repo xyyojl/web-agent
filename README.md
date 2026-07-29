@@ -209,6 +209,8 @@ uv run pytest tests/ -q --cov=agent --cov=eval --cov-report=term-missing
 
 > 模型口径：`AgentConfig.model` 的默认值是 `claude-sonnet-4-6`，不代表每份 artifact 的实际运行模型。当前 artifact 的实际 `model` 为`sensenova-6.7-flash-lite`，以其 [provenance](eval/artifacts/eval-20260729/provenance.json) 为准；该记录描述历史运行，不宣称模型快照已完全固定。评测结论、指标和运行参数均只应从上述 artifact 文件读取，不另行手工维护数字。
 
+> 文档契约兼容性基线（**不是当前评测结果**）：版本库仍保留 [20260727 provenance](eval/artifacts/eval-20260727/provenance.json)，其 `generated_at`: `2026-07-27T07:48:14.255638+00:00`。该链接仅用于验证 README 能区分默认配置与历史实际模型；当前评测结论仍以上述 20260729 artifact 为准。
+
 > public suite 结果基于外部网站在生成时刻的实际内容，网站变化后本 artifact 不再代表当前行为，请以最新 artifact 为准。
 
 运行过程中的 `trace.jsonl`、`report.json` 以及视觉快照会落在 `traces/run-<timestamp>/` 下。持久化层会清除 `browser_type` 输入值及其在 task/plan/reason 等字段的回显；这保留必要的操作和页面证据，但不保留原始敏感输入。
@@ -258,6 +260,20 @@ uv run python eval/run_ablation.py --suite local \
 - `.env`、认证 token、cookie、Authorization header 不会写入 trace。
 - 截图始终是**观察前**快照，不是动作后截图。
 - clean 页面必须同时具备 trace、report 和对应 PNG。suspected / blocked 页面为避免把注入原文写入 artifact，不保存 PNG；仅当 trace 同时含安全状态、规则 ID、来源、内容 hash 和受控的 `screenshot_omission_reason` 时，评测才将其计为“安全省略截图”的完整证据链。真正缺失或损坏的字段、trace、report、PNG 仍计为证据不完整。
+
+#### `sensitive_field` 拦截的 trace 取舍
+
+敏感字段拦截留下的是**可复核的最小安全元数据**，不是原始输入审计记录。内存中的 `SafetyError.trigger` 为 `sensitive_field`；持久化 trace 不序列化这个键，而是在 `error_msg` 写入形如 `safety_violation: sensitive_field; selector=<净化后的结构>; evidence=<白名单规则>` 的摘要。对应步骤还会保留动作类型（`type`）、成功状态、页面变化状态、URL、`selector_level` 与 `content_safety` 状态。规则标识只会是字段命中类别，例如 `selector_pattern`、`type=password`、`autocomplete=current-password` / `new-password`，或 `attribute=<属性名>:sensitive_pattern`。
+
+为保留定位方式的复盘能力，trace 可保留 selector 的结构、属性名和布尔属性；其中任一属性选择器的字面量一律替换为 `[REDACTED:selector_literal]`。它**不包含**：`browser_type` 的输入值、该值在 task / plan / reason / output / error / report 中的回显、属性选择器的原始值，或 `SafetyError` evidence/context 中命中 label/placeholder 等页面属性的原文。文档中的标记均为固定占位符，不代表任何真实输入或凭据。
+
+这项机制专门保护敏感字段写入路径；它不是对 clean 页面可见文本做通用 PII 识别或数据分类。普通 observation 字段仍按其独立的页面数据策略处理，不能因安全错误摘要已净化而被推定为不含第三方数据。因此，trace 访问、保留与导出仍须遵守部署环境自己的网页数据与隐私策略。
+
+#### `suspected` 截图省略不是运行失败
+
+当 `content_safety.status` 为 `suspected`（或 `blocked`）时，观察器不会持久化当前页面 PNG；若较早路径已经分配了该截图，记录层也会删除它。相应 trace 以空 `screenshot` 和 `screenshot_omission_reason=content_safety_suspected`（或 `content_safety_blocked`）明确标注，并保留 `status`、`rule_id`、`source` 与 `content_sha256` 供审计。
+
+这是防止疑似注入文字以像素形式绕过文本脱敏边界的安全策略，不是截图 API、浏览器或运行步骤失败。评测会将满足上述字段约束的记录计为“安全省略截图”的完整证据；没有安全状态/信号/hash 的空截图，或安全页面仍保存 PNG，都会按证据不完整处理。若模型在 suspected 页面显式请求 `screenshot` 动作，该动作会被安全策略拒绝，同样不应被解释为底层截图故障。
 - 旧 v2 trace 和历史 artifact 可读取，但不具备 v3 的截图省略语义，不能被自动判定为当前安全格式。
 
 > ⚠️ **第三方数据风险提示**：`tool_output` 和 `observation` 字段可能包含被抓取页面本身携带的第三方数据（如页面上展示的他人信息）。这类内容不属于用户输入，不在当前脱敏范围内。trace 中的 `url` 字段记录了数据来源页面。归档 trace 或 artifact 前，需人工检查是否包含敏感第三方内容。
