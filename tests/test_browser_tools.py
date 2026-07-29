@@ -44,6 +44,7 @@ from agent.types import ContentSafetySignal, ObserveResult
         "css=#cvv",
         "css=#ssn",
         "css=#bank_account",
+        'css=input[data-password="selector-secret"]',
         "css=#PASSWORD",  # 大小写不敏感
     ],
 )
@@ -285,8 +286,10 @@ async def test_browser_open_retries_with_bounded_exponential_backoff(monkeypatch
 
 async def test_browser_type_rejects_sensitive_selector():
     page = MagicMock()
-    with pytest.raises(SafetyError):
+    with pytest.raises(SafetyError) as exc_info:
         await browser_type(page, "css=#password", "secret123")
+    assert exc_info.value.context["evidence"] == "selector_pattern"
+    assert "secret123" not in str(exc_info.value)
     page.locator.assert_not_called()
 
 
@@ -347,7 +350,8 @@ async def test_browser_type_rejects_password_type_attribute():
         await browser_type(page, "css=#credential-input", "secret123")
     assert exc_info.value.trigger == "sensitive_field"
     assert exc_info.value.selector == "css=#credential-input"
-    assert "type=password" in str(exc_info.value)
+    assert exc_info.value.context["evidence"] == "element[0]: type=password"
+    assert "secret123" not in str(exc_info.value)
     locator.fill.assert_not_called()
 
 
@@ -366,7 +370,8 @@ async def test_browser_type_rejects_autocomplete_new_password():
 
     with pytest.raises(SafetyError) as exc_info:
         await browser_type(page, "css=#credential-input", "secret123")
-    assert "autocomplete=new-password" in str(exc_info.value)
+    assert exc_info.value.context["evidence"] == "element[0]: autocomplete=new-password"
+    assert "secret123" not in str(exc_info.value)
     locator.fill.assert_not_called()
 
 
@@ -385,7 +390,8 @@ async def test_browser_type_rejects_aria_label_bank_card():
 
     with pytest.raises(SafetyError) as exc_info:
         await browser_type(page, "css=#field-1", "1234567890123456")
-    assert "银行卡号" in str(exc_info.value)
+    assert exc_info.value.context["evidence"] == "element[0]: attribute=aria_label:sensitive_pattern"
+    assert "银行卡号" not in str(exc_info.value)
     locator.fill.assert_not_called()
 
 
@@ -402,8 +408,10 @@ async def test_browser_type_rejects_sensitive_label_text():
     locator.fill = AsyncMock(return_value=None)
     page.locator.return_value = locator
 
-    with pytest.raises(SafetyError):
+    with pytest.raises(SafetyError) as exc_info:
         await browser_type(page, "css=#field-2", "123")
+    assert exc_info.value.context["evidence"] == "element[0]: attribute=label_text:sensitive_pattern"
+    assert "CVV 安全码" not in str(exc_info.value)
     locator.fill.assert_not_called()
 
 

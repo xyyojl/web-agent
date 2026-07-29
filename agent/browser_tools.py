@@ -84,6 +84,8 @@ def _check_sensitive(selector: str) -> None:
             "检测到敏感字段，拒绝写入",
             trigger="sensitive_field",
             selector=selector,
+            # 这是规则标识而非 selector 的匹配片段，允许安全地进入 trace。
+            evidence="selector_pattern",
         )
 
 
@@ -186,11 +188,12 @@ def _find_sensitive_evidence(attrs: dict[str, str | None]) -> list[str]:
     if autocomplete_val in _PASSWORD_AUTOCOMPLETE_VALUES:
         hits.append(f"autocomplete={autocomplete_val}")
 
-    # 3. 其他属性命中敏感正则
+    # 3. 其他属性命中敏感正则。trace 需要知道命中了哪个属性，但绝不能
+    # 把页面提供的属性原值（例如证件号、卡号）作为异常证据持久化。
     for attr_name in ("id", "name", "aria_label", "placeholder", "label_text"):
         val = attrs.get(attr_name)
         if val and _SENSITIVE_RE.search(val):
-            hits.append(f"{attr_name}={val!r}")
+            hits.append(f"attribute={attr_name}:sensitive_pattern")
 
     return hits
 

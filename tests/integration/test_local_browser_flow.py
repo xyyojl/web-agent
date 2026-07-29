@@ -157,7 +157,9 @@ async def test_aria_labelledby_multiple_ids_sensitive_label_blocked(browser_page
     with pytest.raises(SafetyError) as exc_info:
         await browser_type(page, "css=#field", "123")
     assert exc_info.value.trigger == "sensitive_field"
-    assert "CVV" in str(exc_info.value)
+    assert exc_info.value.context["evidence"] == "element[0]: attribute=label_text:sensitive_pattern"
+    assert "CVV" not in str(exc_info.value)
+    assert "123" not in str(exc_info.value)
     assert await page.locator("#field").input_value() == ""
 
 
@@ -173,7 +175,9 @@ async def test_label_read_failure_does_not_skip_other_associations(browser_page)
     with pytest.raises(SafetyError) as exc_info:
         await browser_type(page, "css=#field", "123")
     assert exc_info.value.trigger == "sensitive_field"
-    assert "银行卡" in str(exc_info.value)
+    assert exc_info.value.context["evidence"] == "element[0]: attribute=label_text:sensitive_pattern"
+    assert "银行卡" not in str(exc_info.value)
+    assert "123" not in str(exc_info.value)
     assert await page.locator("#field").input_value() == ""
 
 

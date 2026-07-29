@@ -5,7 +5,7 @@ from typing import Any
 
 _REDACTED = "[REDACTED:browser_type_input]"
 _SENSITIVE_ASSIGNMENT = re.compile(
-    r"((?:password|passwd|pwd|secret|token|密码|口令|凭据)\s*(?:为|是|=|:|to|is|set to|修改为|设置为)\s*[「\"']?)([^\s，。！？,;；\"'」]+)",
+    r"((?:password|passwd|pwd|secret|token|密码|口令|凭据)\s*(?:为|是|=|:|to|is|set to|修改为|设置为)\s*[「\"']?)(?!\[REDACTED:selector_literal])([^\s，。！？,;；\"'」]+)",
     re.IGNORECASE,
 )
 

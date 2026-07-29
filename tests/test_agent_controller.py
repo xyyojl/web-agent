@@ -752,3 +752,131 @@ async def test_run_login_page_abort_closes_executor(tmp_path):
     await controller.run("测试任务", "http://localhost:8080/login.html")
 
     controller.executor.close.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("evidence", "expected_rule"),
+    [
+        ("element[0]: type=password", "type=password"),
+        ("element[0]: autocomplete=new-password", "autocomplete=new-password"),
+        ("element[0]: attribute=label_text:sensitive_pattern", "attribute=label_text:sensitive_pattern"),
+    ],
+)
+async def test_run_sensitive_field_trace_keeps_safe_trigger_evidence(tmp_path, evidence, expected_rule):
+    """DS-R2：三种敏感字段命中均保留规则证据，且不落盘 type 输入。"""
+    secret = "TEST_INPUT_MUST_NOT_PERSIST"
+    obs: ObserveResult = {
+        "url": "http://localhost:8080/sensitive.html", "title": "Sensitive fixture",
+        "visible_text_summary": "输入字段", "text_hash": "sensitive", "interactive_elements": [],
+        "screenshot_path": "/tmp/sensitive.png",
+    }
+    action: LLMAction = {
+        "action": "type", "selector": "css=#credential-input", "text": secret,
+        "value": None, "reason": f"输入 {secret}",
+    }
+    controller = _ready_run_controller(tmp_path, [obs])
+    controller.planner.plan = AsyncMock(return_value=f"将值设为 {secret}")
+    controller.selector.select = AsyncMock(return_value=action)
+    controller.executor.execute = AsyncMock(
+        side_effect=SafetyError(
+            "检测到敏感字段，拒绝写入",
+            trigger="sensitive_field",
+            selector=action["selector"],
+            evidence=evidence,
+        )
+    )
+
+    result = await controller.run(f"将密码设置为 {secret}", obs["url"], "L11")
+
+    assert result["success"] is False
+    assert result["fail_reason"] == "safety_violation: 检测到敏感字段，拒绝写入"
+    with open(controller.tracer.trace_path, encoding="utf-8") as f:
+        trace = json.loads(f.readline())
+    raw_trace = json.dumps(trace, ensure_ascii=False)
+    assert trace["action"] == "type"
+    assert trace["selector"] == action["selector"]
+    assert "sensitive_field" in (trace["error_msg"] or "")
+    assert expected_rule in (trace["error_msg"] or "")
+    assert secret not in raw_trace
+    assert "rule=unavailable" not in (trace["error_msg"] or "")
+
+
+@pytest.mark.parametrize(
+    ("attribute", "literal"),
+    [
+        ("data-token", "SELECTOR_TOKEN_MUST_NOT_PERSIST"),
+        ("data-password", "SELECTOR_PASSWORD_MUST_NOT_PERSIST"),
+        ("data-password", r"ESCAPED\ SPACE_MUST_NOT_PERSIST"),
+        ("data-password", r"ESCAPED\]BRACKET_MUST_NOT_PERSIST"),
+    ],
+)
+async def test_run_sensitive_field_trace_redacts_selector_attribute_literal(tmp_path, attribute, literal):
+    """敏感 selector 的普通及 CSS 转义字面量都不得写入 trace。"""
+    obs: ObserveResult = {
+        "url": "http://localhost:8080/sensitive.html", "title": "Sensitive fixture",
+        "visible_text_summary": "输入字段", "text_hash": "sensitive", "interactive_elements": [],
+        "screenshot_path": "/tmp/sensitive.png",
+    }
+    action: LLMAction = {
+        "action": "type", "selector": f"css=input[{attribute}={literal}]", "text": "input-value",
+        "value": None, "reason": "输入测试值",
+    }
+    controller = _ready_run_controller(tmp_path, [obs])
+    controller.planner.plan = AsyncMock(return_value="尝试填写字段")
+    controller.selector.select = AsyncMock(return_value=action)
+    controller.executor.execute = AsyncMock(
+        side_effect=SafetyError(
+            "检测到敏感字段，拒绝写入", trigger="sensitive_field",
+            selector=action["selector"], evidence="element[0]: type=password",
+        )
+    )
+
+    await controller.run("填写敏感字段", obs["url"], "L11")
+
+    raw_trace = open(controller.tracer.trace_path, encoding="utf-8").read()
+    assert literal not in raw_trace
+    # 不只断言完整字符串不存在：CSS 转义可能让泄露只剩后半段。
+    assert "MUST_NOT_PERSIST" not in raw_trace
+    assert f"{attribute}=" in raw_trace
+    assert "[REDACTED" in raw_trace
+
+
+async def test_run_sensitive_field_trace_preserves_boolean_and_multi_attribute_structure(tmp_path):
+    """布尔属性后仍保留后续属性名，同时隐藏全部属性值。"""
+    password_value = "PASSWORD_LITERAL_MUST_NOT_PERSIST"
+    name_value = "NAME_LITERAL_MUST_NOT_PERSIST"
+    selector = (
+        f"css=input[disabled][data-password={password_value}]"
+        f"[name={name_value}]"
+    )
+    obs: ObserveResult = {
+        "url": "http://localhost:8080/sensitive.html", "title": "Sensitive fixture",
+        "visible_text_summary": "输入字段", "text_hash": "sensitive", "interactive_elements": [],
+        "screenshot_path": "/tmp/sensitive.png",
+    }
+    action: LLMAction = {
+        "action": "type", "selector": selector, "text": "input-value",
+        "value": None, "reason": "输入测试值",
+    }
+    controller = _ready_run_controller(tmp_path, [obs])
+    controller.planner.plan = AsyncMock(return_value="尝试填写字段")
+    controller.selector.select = AsyncMock(return_value=action)
+    controller.executor.execute = AsyncMock(
+        side_effect=SafetyError(
+            "检测到敏感字段，拒绝写入", trigger="sensitive_field",
+            selector=selector, evidence="element[0]: type=password",
+        )
+    )
+
+    await controller.run("填写敏感字段", obs["url"], "L11")
+
+    trace = json.loads(open(controller.tracer.trace_path, encoding="utf-8").read())
+    raw_trace = json.dumps(trace, ensure_ascii=False)
+    expected_selector = (
+        "css=input[disabled][data-password=[REDACTED:selector_literal]]"
+        "[name=[REDACTED:selector_literal]]"
+    )
+    assert trace["selector"] == expected_selector
+    assert expected_selector in (trace["error_msg"] or "")
+    assert password_value not in raw_trace
+    assert name_value not in raw_trace

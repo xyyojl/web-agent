@@ -44,6 +44,115 @@ _EXTRACT_OUTPUT_HISTORY_LIMIT = 3000
 _STAGNATION_NUDGE_THRESHOLD = 3
 _STAGNATION_ABORT_THRESHOLD = 6
 
+# browser_type() 可持久化的敏感字段证据是固定规则标识；不得把 DOM 属性值
+# 或异常的任意 context 直接拼进 trace。每个标识都来自 browser_tools.py。
+_SENSITIVE_FIELD_EVIDENCE = re.compile(
+    r"selector_pattern|type=password|autocomplete=(?:current-password|new-password)|"
+    r"attribute=(?:id|name|aria_label|placeholder|label_text):sensitive_pattern"
+)
+def _safe_sensitive_field_selector(selector: str | None) -> str:
+    """保留 selector 结构，但删除属性选择器内的所有字面量。
+
+    仅此处的 selector 已被 DS-R2 判为敏感；不能用零散的属性白名单来猜
+    哪个 ``[data-password=...]`` / ``[name=...]`` 值是凭据。统一删除属性
+    值既保留目标元素的结构，也避免新敏感属性名绕过 trace 持久化边界。
+    """
+    if not selector:
+        return "<unknown>"
+
+    safe_parts: list[str] = []
+    index = 0
+    length = len(selector)
+    while index < length:
+        if selector[index] != "[":
+            safe_parts.append(selector[index])
+            index += 1
+            continue
+
+        # 先在同一个未转义的 ``]`` 之前找 ``=``。不能直接 str.find()：
+        # ``[disabled][data-password=secret]`` 的第一个 ``[`` 后面也会有
+        # 等号，但两者不属于同一个属性选择器。
+        cursor = index + 1
+        equals_index: int | None = None
+        closed_boolean_attribute = False
+        while cursor < length:
+            char = selector[cursor]
+            if char == "\\":
+                cursor += 2
+                continue
+            if char == "=":
+                equals_index = cursor
+                break
+            if char == "]":
+                safe_parts.append(selector[index:cursor + 1])
+                index = cursor + 1
+                closed_boolean_attribute = True
+                break
+            cursor += 1
+        if equals_index is None:
+            if closed_boolean_attribute:
+                # ``[disabled]`` 已完整写入；继续扫描紧随其后的带值属性，
+                # 不能把下一段 ``[data-password=...]`` 误判成未闭合输入。
+                continue
+            if index < length and selector[index] == "[":
+                # 未闭合属性选择器：余下字面量一律不写入 trace。
+                safe_parts.append("[REDACTED:sensitive_selector]")
+                break
+            continue
+
+        # ``[attr=value]`` 的 attr 名必须在同一个属性选择器内；畸形输入
+        # 不保留原文，避免安全异常路径成为敏感值的旁路。
+        attr_name = selector[index + 1:equals_index].strip()
+        if not attr_name:
+            safe_parts.append("[REDACTED:sensitive_selector]")
+            break
+
+        safe_parts.append(selector[index:equals_index + 1])
+        safe_parts.append("[REDACTED:selector_literal]")
+        cursor = equals_index + 1
+        quote: str | None = None
+        while cursor < length:
+            char = selector[cursor]
+            if char == "\\":
+                # CSS escape 至少消费反斜杠后的一个字符：\] 不能闭合属性
+                # 选择器，\  也不是值结束。无需解释转义内容本身。
+                cursor += 2
+                continue
+            if quote is not None:
+                if char == quote:
+                    quote = None
+                cursor += 1
+                continue
+            if char in "\"'":
+                quote = char
+                cursor += 1
+                continue
+            if char == "]":
+                safe_parts.append("]")
+                cursor += 1
+                break
+            cursor += 1
+        else:
+            # 未闭合属性选择器：余下字面量一律不写入 trace。
+            break
+        index = cursor
+
+    return "".join(safe_parts)
+
+
+def _sensitive_field_error_msg(exc: SafetyError) -> str:
+    """构造可复盘且不含页面属性原文的 DS-R2 trace 错误摘要。"""
+    raw_evidence = exc.context.get("evidence")
+    if not isinstance(raw_evidence, str):
+        evidence = "rule=unavailable"
+    else:
+        # 仅接受完整的、由 browser_tools 生成的规则标识序列。不能因为未来
+        # 某个抛错点把原始属性值放进 context，就经由异常收尾泄露到 trace。
+        evidence = ", ".join(_SENSITIVE_FIELD_EVIDENCE.findall(raw_evidence))
+        evidence = evidence or "rule=unavailable"
+    selector = _safe_sensitive_field_selector(exc.selector)
+    return f"safety_violation: sensitive_field; selector={selector}; evidence={evidence}"
+
 
 def _action_signature(action: LLMAction) -> tuple:
     """把一个 LLMAction 压缩成可比较的签名，用于判断"是否和上一次完全相同"。"""
@@ -638,13 +747,30 @@ class AgentController:
                     step, obs, "prompt_injection", evidence if isinstance(evidence, str) else "",
                 )
             else:
+                trace_action = action
+                error_msg = (
+                    _sensitive_field_error_msg(exc)
+                    if exc.trigger == "sensitive_field"
+                    else f"safety_violation: {exc.message}"
+                )
+                if exc.trigger == "sensitive_field":
+                    # action.selector 会作为现有 v2 trace 字段写入；这里和
+                    # error_msg 使用同一最小化值，避免 selector 属性字面量绕过
+                    # 已登记的 browser_type 输入脱敏边界。
+                    trace_action = LLMAction(
+                        action=action["action"],
+                        selector=_safe_sensitive_field_selector(exc.selector or action.get("selector")),
+                        text=action["text"],
+                        value=action["value"],
+                        reason=action["reason"],
+                    )
                 blocked_result = ToolResult(
                     success=False,
                     page_changed=False,
                     output=None,
-                    error_msg=f"safety_violation: {exc.message}",
+                    error_msg=error_msg,
                 )
-                self.tracer.record(step, obs, plan, action, blocked_result)
+                self.tracer.record(step, obs, plan, trace_action, blocked_result)
             raise
 
         # browser_extract 会把全量链接检测结果合并回同一个 observation，避免

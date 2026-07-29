@@ -283,7 +283,9 @@ class TraceLogger:
             "url": obs.get("url"),
             "plan": self._redact(_SUSPECTED_PLAN if suspected else plan),
             "action": action.get("action"),
-            "selector": None if suspected else action.get("selector"),
+            # type action 的 selector 也可能复述输入值；和 plan/reason/error
+            # 一样经过已登记值的脱敏，保留正常 selector 供安全复盘。
+            "selector": None if suspected else self._redact(action.get("selector")),
             "selector_level": self._resolve_selector_level(action, result),
             "success": result.get("success"),
             "page_changed": result.get("page_changed"),
