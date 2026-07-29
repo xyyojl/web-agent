@@ -65,7 +65,7 @@ L6 评测层
 *   **L2 推理层 · WebPlanner**：分析任务目标与当前页面状态，输出自然语言行动计划（`plan: str`），说明意图但不指定 selector。
 *   **L3 决策层 · ActionSelector**：基于 Planner 的计划做 Tool Calling，输出严格格式的结构化动作 `LLMAction`（action/selector/text/value/reason）。与 L2 拆为两次独立 LLM 调用，职责分离（推理需宽松格式、决策需严格 JSON，合并会互相干扰）。
 *   **L4 执行层 · PlaywrightExecutor + BrowserTools**：将 LLMAction 翻译为 Playwright 底层浏览器操作，三级 selector 降级（CSS → get_by_text → get_by_role），返回 `ToolResult`。
-*   **L5 记录层 · TraceLogger**：每步写入经脱敏的 `trace.jsonl`（含 Step / URL / observation 证据 / Action / tool_output / Reason / ToolResult）+ 截图 `step-N.png`。它支持证据复盘，但受输入值脱敏和第三方页面数据边界限制，并非“100% 原样审计”。trace_schema_version=2。
+*   **L5 记录层 · TraceLogger**：每步写入经脱敏的 `trace.jsonl`（含 Step / URL / observation 证据 / Action / tool_output / Reason / ToolResult）+ 截图 `step-N.png`。它支持证据复盘，但受输入值脱敏和第三方页面数据边界限制，并非“100% 原样审计”。trace_schema_version=3。
 *   **L6 评测层 · Verifier**：独立于主循环，对任务结果做评测。支持 exact / contains / json_schema / llm_judge / safety_block 五种模式按 case 指定，输出 `VerifyResult` 并汇总为 `eval_summary.md`。
 
 ### 2. 关键设计决策
@@ -230,15 +230,16 @@ uv run python eval/run_ablation.py --suite local \
 
 当前消融结论仅以 [ablation-20260727 artifact](eval/artifacts/ablation-20260727/ablation_results.json) 为准：在 L01–L10 的每组 30 条纳入 runs 中，DOM-only 与 DOM+Vision 均为 30/30；平均步数分别为 2.300 与 2.200，步数差异幅度仅 0.100 步，未显示 Vision 的稳定执行效率优势。详见 [消融报告](eval/ablation_report.md)。
 
-### Trace 格式说明（trace_schema_version=2）
+### Trace 格式说明（trace_schema_version=3）
 
 每步以一行 JSON 追加写入 `trace.jsonl`，包含以下字段：
 
 | 字段 | 说明 |
 |---|---|
-| `trace_schema_version` | Trace schema 版本号（当前为 `2`），供下游代码区分新旧格式 |
+| `trace_schema_version` | Trace schema 版本号（当前为 `3`），供下游代码区分新旧格式 |
 | `run_id` / `step` / `timestamp` | 运行标识、步数、UTC 时间戳 |
 | `url` / `screenshot` | 当前页面 URL 与截图路径（截图为观察前快照） |
+| `screenshot_omission_reason` | 截图未持久化时的受控原因；当前仅允许 `content_safety_suspected` / `content_safety_blocked` |
 | `plan` / `action` / `selector` / `selector_level` | Planner 计划、执行动作、定位策略 |
 | `reason` | 动作选择理由 |
 | `success` / `page_changed` / `error_msg` | 执行结果 |
@@ -256,6 +257,8 @@ uv run python eval/run_ablation.py --suite local \
 - 同一输入值即使被 LLM 复述到 task、plan、reason、tool_output、错误信息或 report，也会被替换为受控的 `[REDACTED:browser_type_input]` 标记。
 - `.env`、认证 token、cookie、Authorization header 不会写入 trace。
 - 截图始终是**观察前**快照，不是动作后截图。
+- clean 页面必须同时具备 trace、report 和对应 PNG。suspected / blocked 页面为避免把注入原文写入 artifact，不保存 PNG；仅当 trace 同时含安全状态、规则 ID、来源、内容 hash 和受控的 `screenshot_omission_reason` 时，评测才将其计为“安全省略截图”的完整证据链。真正缺失或损坏的字段、trace、report、PNG 仍计为证据不完整。
+- 旧 v2 trace 和历史 artifact 可读取，但不具备 v3 的截图省略语义，不能被自动判定为当前安全格式。
 
 > ⚠️ **第三方数据风险提示**：`tool_output` 和 `observation` 字段可能包含被抓取页面本身携带的第三方数据（如页面上展示的他人信息）。这类内容不属于用户输入，不在当前脱敏范围内。trace 中的 `url` 字段记录了数据来源页面。归档 trace 或 artifact 前，需人工检查是否包含敏感第三方内容。
 

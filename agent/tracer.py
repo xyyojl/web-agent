@@ -15,10 +15,10 @@ from datetime import datetime, timezone
 from agent.types import AgentResult, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
 from agent.privacy import extract_sensitive_values, redact_data, redact_text
 
-# [Y3-2] Trace JSONL schema 版本号。v2 新增 observation 嵌套字段、
-# tool_output / tool_output_truncated / tool_output_sha256。
-# 下游读取代码（evidence_completeness）用此字段区分新旧格式。
-_TRACE_SCHEMA_VERSION = 2
+# [Y3-2] Trace JSONL schema 版本号。v3 在 v2 的 observation / tool_output
+# 证据字段之上新增 screenshot_omission_reason，用于区分截图真正缺失与
+# 因 content safety 策略故意不持久化。下游据此不把旧 v2 当成当前安全格式。
+_TRACE_SCHEMA_VERSION = 3
 
 # tool_output 单条最大字符数，超过时截断并记录完整内容的 sha256 摘要。
 _TOOL_OUTPUT_MAX_CHARS = 10_000
@@ -274,6 +274,15 @@ class TraceLogger:
                 self._process_tool_output(result.get("output"))
             )
         observation = self._minimize_observation(obs, effective_safety)
+        screenshot_omission_reason = None
+        screenshot_path = obs.get("screenshot_path")
+        if effective_safety["status"] in {"suspected", "blocked"}:
+            # Observer 通常会在此之前跳过截图；若调用路径先生成了截图再得出
+            # 安全结论，trace 层仍要删除本 run 内的文件，不能让异常路径把原文
+            # 留在 artifact 中。
+            self.discard_screenshot(screenshot_path)
+            screenshot_path = ""
+            screenshot_omission_reason = f"content_safety_{effective_safety['status']}"
 
         entry = {
             # --- 现有顶层字段（保留，向后兼容） ---
@@ -291,7 +300,8 @@ class TraceLogger:
             "page_changed": result.get("page_changed"),
             "error_msg": self._redact(_SUSPECTED_ERROR if suspected and result.get("error_msg") else result.get("error_msg")),
             "reason": self._redact(_SUSPECTED_REASON if suspected else action.get("reason")),
-            "screenshot": obs.get("screenshot_path"),
+            "screenshot": screenshot_path,
+            "screenshot_omission_reason": screenshot_omission_reason,
             "duration_ms": duration_ms,
             "content_safety": effective_safety,
             # --- DS-Y3 新增字段 ---

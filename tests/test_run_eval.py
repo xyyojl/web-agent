@@ -72,10 +72,12 @@ def _make_outcome(
         }
         outcome.verify_result = verify_result
     outcome.step_records = [{
-        "success": True, "trace_schema_version": 2, "privacy_redaction_version": 1,
+        "success": True, "trace_schema_version": 3, "privacy_redaction_version": 1,
         "action": "click", "selector": "css=#ok", "reason": "ok",
         "tool_output": None, "tool_output_truncated": False, "tool_output_sha256": None,
         "observation": {"title": "T", "text_hash": "h", "visible_text_summary": "text", "interactive_elements": []},
+        "screenshot": "step-001.png", "screenshot_omission_reason": None,
+        "content_safety": {"status": "clean", "signals": []},
     }]
     return outcome
 

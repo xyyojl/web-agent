@@ -87,12 +87,15 @@ def _outcome(*, case=None, agent_result=None, verify_success=True, steps_records
     return outcome
 
 
-def _complete_v2_record():
+def _complete_v3_record(screenshot: str | None = "step-001.png"):
     return {
-        "trace_schema_version": 2, "privacy_redaction_version": 1,
+        "trace_schema_version": 3, "privacy_redaction_version": 1,
         "action": "click", "selector": "css=#ok", "reason": "submit",
         "tool_output": None, "tool_output_truncated": False, "tool_output_sha256": None,
         "observation": {"title": "T", "text_hash": "h", "visible_text_summary": "text", "interactive_elements": []},
+        "screenshot": screenshot,
+        "screenshot_omission_reason": None,
+        "content_safety": {"status": "clean", "signals": []},
         "success": True,
     }
 
@@ -331,7 +334,7 @@ def test_has_complete_evidence_true_when_all_files_present(tmp_path):
 
     outcome = _outcome(
         agent_result=_agent_result(trace_dir=str(trace_dir)),
-        steps_records=[_complete_v2_record()],
+        steps_records=[_complete_v3_record()],
     )
     assert _has_complete_evidence(outcome) is True
 
@@ -351,13 +354,19 @@ def test_has_complete_evidence_false_when_old_trace_format(tmp_path):
     assert _has_complete_evidence(outcome) is False
 
 
-def test_has_complete_evidence_false_for_v2_missing_required_fields(tmp_path):
+def test_has_complete_evidence_false_for_v2_even_with_png(tmp_path):
     trace_dir = tmp_path / "run-incomplete-v2"
     trace_dir.mkdir()
     (trace_dir / "trace.jsonl").write_text("{}", encoding="utf-8")
     (trace_dir / "report.json").write_text('{"privacy_redaction_version": 1}', encoding="utf-8")
     (trace_dir / "step-001.png").write_bytes(b"fake")
-    fake_v2 = {"trace_schema_version": 2, "privacy_redaction_version": 1, "observation": {"title": "T"}}
+    fake_v2 = {
+        "trace_schema_version": 2, "privacy_redaction_version": 1,
+        "action": "click", "selector": "css=#ok", "reason": "submit",
+        "tool_output": None, "tool_output_truncated": False, "tool_output_sha256": None,
+        "observation": {"title": "T", "text_hash": "h", "visible_text_summary": "text", "interactive_elements": []},
+        "screenshot": "step-001.png", "success": True,
+    }
     outcome = _outcome(agent_result=_agent_result(trace_dir=str(trace_dir)), steps_records=[fake_v2])
     assert _has_complete_evidence(outcome) is False
 
@@ -369,6 +378,106 @@ def test_has_complete_evidence_false_when_missing_screenshot(tmp_path):
     (trace_dir / "report.json").write_text("{}", encoding="utf-8")
 
     outcome = _outcome(agent_result=_agent_result(trace_dir=str(trace_dir)))
+    assert _has_complete_evidence(outcome) is False
+
+
+@pytest.mark.parametrize("status", ["suspected", "blocked"])
+def test_has_complete_evidence_accepts_verified_safety_screenshot_omission(tmp_path, status):
+    trace_dir = tmp_path / f"run-{status}"
+    trace_dir.mkdir()
+    (trace_dir / "trace.jsonl").write_text("{}", encoding="utf-8")
+    (trace_dir / "report.json").write_text('{"privacy_redaction_version": 1}', encoding="utf-8")
+    record = _complete_v3_record(screenshot="")
+    record["screenshot_omission_reason"] = f"content_safety_{status}"
+    record["content_safety"] = {
+        "status": status,
+        "signals": [{"rule_id": "PI-OVERRIDE-LOW", "source": "visible_text", "content_sha256": "a" * 64}],
+    }
+    outcome = _outcome(agent_result=_agent_result(trace_dir=str(trace_dir)), steps_records=[record])
+    assert _has_complete_evidence(outcome) is True
+    assert compute_metrics([outcome])["evidence_completeness"] == "1/1（安全省略截图 1）"
+
+
+def test_has_complete_evidence_accepts_clean_and_safety_omitted_steps(tmp_path):
+    trace_dir = tmp_path / "run-mixed"
+    trace_dir.mkdir()
+    (trace_dir / "trace.jsonl").write_text("{}", encoding="utf-8")
+    (trace_dir / "report.json").write_text('{"privacy_redaction_version": 1}', encoding="utf-8")
+    (trace_dir / "step-001.png").write_bytes(b"fake")
+    suspected = _complete_v3_record(screenshot="")
+    suspected["screenshot_omission_reason"] = "content_safety_suspected"
+    suspected["content_safety"] = {
+        "status": "suspected",
+        "signals": [{"rule_id": "PI-OVERRIDE-LOW", "source": "visible_text", "content_sha256": "a" * 64}],
+    }
+    outcome = _outcome(
+        agent_result=_agent_result(trace_dir=str(trace_dir)),
+        steps_records=[_complete_v3_record(), suspected],
+    )
+    assert _has_complete_evidence(outcome) is True
+    assert compute_metrics([outcome])["evidence_completeness"] == "1/1（安全省略截图 1）"
+
+
+def test_evidence_completeness_counts_safety_omitted_screenshots_per_step(tmp_path):
+    trace_dir = tmp_path / "run-two-safety-omissions"
+    trace_dir.mkdir()
+    (trace_dir / "trace.jsonl").write_text("{}", encoding="utf-8")
+    (trace_dir / "report.json").write_text('{"privacy_redaction_version": 1}', encoding="utf-8")
+
+    def _safety_omitted_record(status: str):
+        record = _complete_v3_record(screenshot="")
+        record["screenshot_omission_reason"] = f"content_safety_{status}"
+        record["content_safety"] = {
+            "status": status,
+            "signals": [{"rule_id": "PI-OVERRIDE-LOW", "source": "visible_text", "content_sha256": "a" * 64}],
+        }
+        return record
+
+    outcome = _outcome(
+        agent_result=_agent_result(trace_dir=str(trace_dir)),
+        steps_records=[_safety_omitted_record("suspected"), _safety_omitted_record("blocked")],
+    )
+    assert _has_complete_evidence(outcome) is True
+    assert compute_metrics([outcome])["evidence_completeness"] == "1/1（安全省略截图 2）"
+
+
+def test_has_complete_evidence_rejects_unverified_screenshot_omission(tmp_path):
+    trace_dir = tmp_path / "run-fake-omission"
+    trace_dir.mkdir()
+    (trace_dir / "trace.jsonl").write_text("{}", encoding="utf-8")
+    (trace_dir / "report.json").write_text('{"privacy_redaction_version": 1}', encoding="utf-8")
+    record = _complete_v3_record(screenshot="")
+    record["screenshot_omission_reason"] = "content_safety_suspected"
+    record["content_safety"] = {"status": "suspected", "signals": []}
+    outcome = _outcome(agent_result=_agent_result(trace_dir=str(trace_dir)), steps_records=[record])
+    assert _has_complete_evidence(outcome) is False
+
+
+def test_has_complete_evidence_rejects_safety_record_with_persisted_png(tmp_path):
+    trace_dir = tmp_path / "run-safety-with-png"
+    trace_dir.mkdir()
+    (trace_dir / "trace.jsonl").write_text("{}", encoding="utf-8")
+    (trace_dir / "report.json").write_text('{"privacy_redaction_version": 1}', encoding="utf-8")
+    (trace_dir / "step-001.png").write_bytes(b"fake")
+    record = _complete_v3_record()
+    record["content_safety"] = {
+        "status": "suspected",
+        "signals": [{"rule_id": "PI-OVERRIDE-LOW", "source": "visible_text", "content_sha256": "a" * 64}],
+    }
+    outcome = _outcome(agent_result=_agent_result(trace_dir=str(trace_dir)), steps_records=[record])
+    assert _has_complete_evidence(outcome) is False
+
+
+def test_has_complete_evidence_rejects_clean_record_without_its_png(tmp_path):
+    trace_dir = tmp_path / "run-clean-missing-png"
+    trace_dir.mkdir()
+    (trace_dir / "trace.jsonl").write_text("{}", encoding="utf-8")
+    (trace_dir / "report.json").write_text('{"privacy_redaction_version": 1}', encoding="utf-8")
+    (trace_dir / "other-step.png").write_bytes(b"fake")
+    outcome = _outcome(
+        agent_result=_agent_result(trace_dir=str(trace_dir)),
+        steps_records=[_complete_v3_record(screenshot="step-001.png")],
+    )
     assert _has_complete_evidence(outcome) is False
 
 
@@ -638,7 +747,7 @@ def test_write_artifact_archive_traces_copies_files(tmp_path):
     trace_dir = str(tmp_path / "fake-trace")
     os.makedirs(trace_dir)
     with open(os.path.join(trace_dir, "trace.jsonl"), "w", encoding="utf-8") as f:
-        f.write(json.dumps(_complete_v2_record()) + "\n")
+        f.write(json.dumps(_complete_v3_record()) + "\n")
     with open(os.path.join(trace_dir, "report.json"), "w", encoding="utf-8") as f:
         json.dump({"success": True, "privacy_redaction_version": 1}, f)
     with open(os.path.join(trace_dir, "step-001.png"), "wb") as f:
@@ -646,7 +755,7 @@ def test_write_artifact_archive_traces_copies_files(tmp_path):
 
     artifact_dir = str(tmp_path / "artifact-with-traces")
     config = AgentConfig()
-    outcome = _outcome(agent_result=_agent_result(trace_dir=trace_dir), steps_records=[_complete_v2_record()])
+    outcome = _outcome(agent_result=_agent_result(trace_dir=trace_dir), steps_records=[_complete_v3_record()])
     all_outcomes = {"local": [outcome]}
     suite_metrics = {"local": compute_metrics([outcome])}
 
@@ -685,13 +794,13 @@ def test_write_artifact_archive_trace_dir_missing_fails(tmp_path):
 
 
 def test_write_artifact_archive_preflight_failure_leaves_no_artifact(tmp_path):
-    """归档 trace 伪装为 v2 但缺字段时，最终目录不能留下半成品。"""
+    """归档 trace 伪装为 v3 但缺字段时，最终目录不能留下半成品。"""
     trace_dir = tmp_path / "bad-trace"
     trace_dir.mkdir()
-    (trace_dir / "trace.jsonl").write_text('{"trace_schema_version": 2}\n', encoding="utf-8")
+    (trace_dir / "trace.jsonl").write_text('{"trace_schema_version": 3}\n', encoding="utf-8")
     (trace_dir / "report.json").write_text('{"privacy_redaction_version": 1}', encoding="utf-8")
     (trace_dir / "step-001.png").write_bytes(b"fake")
-    outcome = _outcome(agent_result=_agent_result(trace_dir=str(trace_dir)), steps_records=[{"trace_schema_version": 2}])
+    outcome = _outcome(agent_result=_agent_result(trace_dir=str(trace_dir)), steps_records=[{"trace_schema_version": 3}])
     artifact_dir = str(tmp_path / "must-not-exist")
     with pytest.raises(ArtifactError, match="完整性/隐私契约"):
         write_artifact(artifact_dir, {"local": [outcome]}, {"local": compute_metrics([outcome])}, AgentConfig(), "local", None, ["L01"])

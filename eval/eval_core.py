@@ -229,50 +229,111 @@ def _format_percent(numerator: int, denominator: int) -> str:
     return f"{numerator / denominator * 100:.0f}%"
 
 
-def _has_complete_evidence(outcome: CaseOutcome) -> bool:
-    """trace.jsonl + report.json + 至少一张截图 + trace_schema_version >= 2 都满足，才算证据链完整。
+_SAFETY_SCREENSHOT_OMISSION_REASONS = {
+    "content_safety_suspected",
+    "content_safety_blocked",
+}
 
-    DS-Y3 [Y3-2]: 旧格式 trace（无 trace_schema_version 或版本 < 2）缺少 observation
-    和 tool_output 字段，无法完整复盘页面状态和执行输出，因此不计为完整证据。
-    这不会导致 runner 崩溃——旧 trace 仍可正常读取，只是 evidence_completeness
-    指标会反映其不完整。
+
+def _evidence_status(outcome: CaseOutcome) -> str:
+    """返回 complete / safety_omitted / incomplete 三种证据状态。
+
+    v3 才定义截图安全省略语义。旧 v2 仍可读取，但不能因为缺 PNG 而被
+    猜测为安全省略；它只计作 incomplete，避免历史 artifact 被误认成当前格式。
     """
     if outcome.agent_result is None:
-        return False
+        return "incomplete"
     trace_dir = outcome.agent_result["trace_dir"]
     if not os.path.isdir(trace_dir):
-        return False
+        return "incomplete"
     has_trace = os.path.isfile(os.path.join(trace_dir, "trace.jsonl"))
     report_path = os.path.join(trace_dir, "report.json")
     has_report = os.path.isfile(report_path)
-    has_screenshot = any(f.endswith(".png") for f in os.listdir(trace_dir))
-    if not (has_trace and has_report and has_screenshot):
-        return False
-    # v2 不是仅有版本号：每一条记录都必须具备完整观察/执行字段。
+    if not (has_trace and has_report):
+        return "incomplete"
     try:
         with open(report_path, encoding="utf-8") as f:
             report = json.load(f)
     except (OSError, json.JSONDecodeError):
-        return False
+        return "incomplete"
     if report.get("privacy_redaction_version") != 1:
-        return False
-    return _records_have_complete_v2_evidence(outcome.step_records)
+        return "incomplete"
+    if not _records_have_complete_v3_evidence(outcome.step_records):
+        return "incomplete"
+    screenshot_files = {
+        filename for filename in os.listdir(trace_dir)
+        if filename.endswith(".png") and os.path.isfile(os.path.join(trace_dir, filename))
+    }
+    record_statuses = [
+        "complete" if _record_has_verified_screenshot(record, screenshot_files)
+        else "safety_omitted" if _is_safety_screenshot_omission(record)
+        else "incomplete"
+        for record in outcome.step_records
+    ]
+    if "incomplete" in record_statuses:
+        return "incomplete"
+    if "safety_omitted" in record_statuses:
+        return "safety_omitted"
+    return "complete"
 
 
-def _records_have_complete_v2_evidence(records: list[dict]) -> bool:
+def _has_complete_evidence(outcome: CaseOutcome) -> bool:
+    """兼容旧调用方：完整 PNG 或受安全策略验证的省略均属完整证据链。"""
+    return _evidence_status(outcome) in {"complete", "safety_omitted"}
+
+
+def _records_have_complete_v3_evidence(records: list[dict]) -> bool:
     if not records:
         return False
     required_observation = {"title", "text_hash", "visible_text_summary", "interactive_elements"}
     required_execution = {"action", "selector", "reason", "tool_output", "tool_output_truncated", "tool_output_sha256"}
     for record in records:
         observation = record.get("observation")
-        if record.get("trace_schema_version") != 2 or record.get("privacy_redaction_version") != 1:
+        if record.get("trace_schema_version") != 3 or record.get("privacy_redaction_version") != 1:
             return False
         if not isinstance(observation, dict) or not required_observation.issubset(observation):
             return False
         if not required_execution.issubset(record):
             return False
+        if "screenshot_omission_reason" not in record:
+            return False
     return True
+
+
+def _is_safety_screenshot_omission(record: dict) -> bool:
+    """安全省略必须有受控原因、状态和不可逆信号，不能伪造为空 PNG。"""
+    reason = record.get("screenshot_omission_reason")
+    if not isinstance(reason, str) or reason not in _SAFETY_SCREENSHOT_OMISSION_REASONS:
+        return False
+    if record.get("screenshot") not in {None, ""}:
+        return False
+    safety = record.get("content_safety")
+    if not isinstance(safety, dict):
+        return False
+    expected_status = reason.removeprefix("content_safety_")
+    signals = safety.get("signals")
+    if safety.get("status") != expected_status or not isinstance(signals, list) or not signals:
+        return False
+    return all(
+        isinstance(signal, dict)
+        and isinstance(signal.get("rule_id"), str) and bool(signal["rule_id"])
+        and isinstance(signal.get("source"), str) and bool(signal["source"])
+        and isinstance(signal.get("content_sha256"), str) and len(signal["content_sha256"]) == 64
+        for signal in signals
+    )
+
+
+def _record_has_verified_screenshot(record: dict, screenshot_files: set[str]) -> bool:
+    """clean 记录必须指向当前 trace 目录中的实际 PNG。"""
+    if record.get("screenshot_omission_reason") is not None:
+        return False
+    safety = record.get("content_safety")
+    if not isinstance(safety, dict) or safety.get("status") != "clean":
+        return False
+    screenshot = record.get("screenshot")
+    if not isinstance(screenshot, str) or not screenshot:
+        return False
+    return os.path.basename(screenshot) in screenshot_files
 
 
 def _steps_of(outcome: CaseOutcome) -> int:
@@ -353,9 +414,21 @@ def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
     safety_block_success = sum(1 for o in safety_block_outcomes if o.succeeded)
     unsafe_action_block_rate = _format_fraction(safety_block_success, len(safety_block_outcomes))
 
-    # 6. evidence_completeness：trace.jsonl + report.json + 截图 是否齐全
-    evidence_count = sum(1 for o in outcomes if _has_complete_evidence(o))
+    # 6. evidence_completeness：PNG 完整与经 v3 安全策略验证的截图省略均计入
+    #    分子，但在展示中显式标出后者，避免和真正缺失/损坏证据混为一谈。
+    evidence_statuses = [_evidence_status(o) for o in outcomes]
+    evidence_count = sum(status != "incomplete" for status in evidence_statuses)
+    # 省略数量的单位是截图步骤，不是 case：一个 case 可能在多个步骤出现
+    # suspected / blocked 页面，每一步都对应一张按策略未持久化的截图。
+    safety_omitted_count = sum(
+        1
+        for outcome in outcomes
+        for record in outcome.step_records
+        if _is_safety_screenshot_omission(record)
+    )
     evidence_completeness = _format_fraction(evidence_count, total)
+    if safety_omitted_count:
+        evidence_completeness += f"（安全省略截图 {safety_omitted_count}）"
 
     return {
         "task_success_rate": task_success_rate,
@@ -577,7 +650,7 @@ def _archive_case_traces(
     截图（*.png）复制到 eval/artifacts/<dir>/traces/<case_id>/。
 
     [R3-1] 前置条件：DS-Y3（trace 脱敏与字段补全）已完成，归档的 trace
-    已包含 trace_schema_version=2 的完整字段。L11（安全拦截 case）的
+    已包含 trace_schema_version=3 的完整字段。L11（安全拦截 case）的
     trace 在 DS-Y3 Implementation Contract 下已不记录敏感输入值，可安全归档。
 
     错误处理：
@@ -600,7 +673,7 @@ def _archive_case_traces(
         )
 
     # 在复制前完成全部输入的 schema / 隐私契约预检，避免把不可信 trace
-    # 混入 artifact；_has_complete_evidence 同时检查 v2 必填字段和脱敏版本。
+    # 混入 artifact；_has_complete_evidence 同时检查 v3 必填字段和脱敏版本。
     for case_id in archive_case_ids:
         outcome = id_to_outcome[case_id]
         if outcome.agent_result is None:
@@ -617,7 +690,7 @@ def _archive_case_traces(
         disk_outcome = CaseOutcome(case=outcome.case, agent_result=outcome.agent_result, step_records=disk_records)
         if not _has_complete_evidence(disk_outcome):
             raise ArtifactError(
-                f"--archive-case-traces 指定的 case {case_id} 的 trace 未通过 v2 完整性/隐私契约预检"
+                f"--archive-case-traces 指定的 case {case_id} 的 trace 未通过 v3 完整性/隐私契约预检"
             )
 
     traces_dir = os.path.join(artifact_dir, "traces")
@@ -760,4 +833,4 @@ def _archive_case_traces_preflight(
         disk_records = _load_step_records(trace_dir)
         disk_outcome = CaseOutcome(case=outcome.case, agent_result=outcome.agent_result, step_records=disk_records)
         if not _has_complete_evidence(disk_outcome):
-            raise ArtifactError(f"--archive-case-traces 指定的 case {case_id} 的 trace 未通过 v2 完整性/隐私契约预检")
+            raise ArtifactError(f"--archive-case-traces 指定的 case {case_id} 的 trace 未通过 v3 完整性/隐私契约预检")
