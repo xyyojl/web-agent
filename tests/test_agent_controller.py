@@ -18,6 +18,7 @@ from agent.agent_controller import (
     _confirmed_step_fact,
     _extract_page_key,
     _find_element_role,
+    _normalize_strict_done_value,
     _strict_scalar_extract_output,
     _strip_structural_prefix,
     _summarize_result,
@@ -325,6 +326,30 @@ def test_strip_structural_prefix_no_marker_unchanged():
     assert _strip_structural_prefix("普通文本") == "普通文本"
 
 
+# ---------- _normalize_strict_done_value ----------
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("`uv add langchain`", "uv add langchain"),
+        ("```bash\nuv add langchain\n```", "uv add langchain"),
+        ("“uv add langchain”", "uv add langchain"),
+        ("`\"uv add langchain\"`", "uv add langchain"),
+    ],
+)
+def test_strict_done_value_strips_wrappers(value, expected):
+    task = "原样返回命令，最终答案必须只含命令本身，禁止 Markdown 标记、引号或解释文字"
+    assert _normalize_strict_done_value(task, value) == expected
+
+
+def test_strict_done_value_keeps_non_strict():
+    assert _normalize_strict_done_value("说明该命令的用途", "`uv add langchain`") == "`uv add langchain`"
+
+
+def test_strict_done_value_keeps_json_syntax():
+    assert _normalize_strict_done_value("仅返回 JSON 字段 value", '"uv add langchain"') == '"uv add langchain"'
+
+
 # ---------- _find_element_role ----------
 
 def test_find_element_role_matches_selector():
@@ -570,6 +595,31 @@ async def test_run_step_uses_unique_hint_for_prompt_text_task(tmp_path):
     assert action["value"] == "跳转成功"
     controller.executor.execute.assert_awaited_once_with(action, obs=obs)
     assert result["output"] == "跳转成功"
+
+
+async def test_run_normalizes_strict_done_value(tmp_path):
+    """代码行正确时，done.value 不能把展示用反引号交付出去。"""
+    obs = _injection_obs("# Quickstart\nuv add langchain", status="clean")
+    controller = _ready_run_controller(tmp_path, [obs])
+    controller.planner.plan = AsyncMock(return_value="任务已完成")
+    controller.selector.select = AsyncMock(return_value={
+        "action": "done", "selector": None, "text": None,
+        "value": "`uv add langchain`", "reason": "页面中有该安装命令",
+    })
+    controller.executor.execute = AsyncMock(return_value={
+        "success": True, "page_changed": False, "output": "`uv add langchain`", "error_msg": None,
+    })
+
+    result = await controller.run(
+        "找到安装命令，原样返回该命令。最终答案必须只含命令本身，禁止添加任何解释文字、前后缀或引号包装",
+        obs["url"],
+    )
+
+    assert result["success"] is True
+    assert result["output"] == "uv add langchain"
+    with open(controller.tracer.trace_path, encoding="utf-8") as f:
+        trace = json.loads(f.readline())
+    assert trace["tool_output"] == "uv add langchain"
 
 
 # ---------- _append_history ----------

@@ -201,7 +201,21 @@ def _summarize_result(action: LLMAction, result: ToolResult) -> str:
 # 剥离规则的正确性依赖于"注入规则我们自己完全掌控"这个前提，不是
 # 泛化的 Markdown 清洗。
 _STRUCTURAL_PREFIX_RE = re.compile(r"^(?:#{1,6}\s+|-\s+|\[按钮]\s*)")
-_STRICT_RAW_OUTPUT_RE = re.compile(r"原样返回|只输出|只含|仅返回|only\s+return", re.IGNORECASE)
+_STRICT_RAW_OUTPUT_RE = re.compile(
+    r"原样返回|只输出|只含|仅返回|严格(?:输出|满足)|"
+    r"禁止(?:添加)?(?:任何)?(?:解释|markdown|引号)|only\s+(?:return|output)",
+    re.IGNORECASE,
+)
+# done.value 是模型生成的字符串，不是 Markdown 渲染上下文。对于明确要求
+# 原样/仅返回答案的任务，成对的反引号、代码围栏和引号只能是模型额外加上的
+# 展示装饰，不能成为交付内容的一部分。
+_MARKDOWN_CODE_FENCE_RE = re.compile(
+    r"\A```[^\r\n`]*\r?\n(?P<content>.*?)(?:\r?\n)?```\Z", re.DOTALL
+)
+_INLINE_CODE_WRAPPER_RE = re.compile(r"\A`(?P<content>[^`\r\n]+)`\Z")
+_QUOTED_WRAPPER_RE = re.compile(
+    r"\A(?:\"(?P<double>.*)\"|'(?P<single>.*)'|“(?P<cn>.*)”)\Z", re.DOTALL
+)
 _HINT_LINE_RE = re.compile(r"^\[提示]\s*(.+?)\s*$", re.MULTILINE)
 _EXPLANATORY_TASK_RE = re.compile(r"说明原因|解释|为什么|为何|未执行|未点击|原因|explain|why", re.IGNORECASE)
 _STRUCTURED_OUTPUT_TASK_RE = re.compile(r"json|数组|列表|字段|结构化|schema", re.IGNORECASE)
@@ -224,6 +238,42 @@ def _strip_structural_prefix(text: str) -> str:
     的内容（如原文本来就是"-- 说明 --"）越剥越秃的风险。
     """
     return _STRUCTURAL_PREFIX_RE.sub("", text, count=1)
+
+
+def _normalize_strict_done_value(task: str, value: str) -> str:
+    """移除严格原样输出中模型附加的一层展示包装。
+
+    只在任务明确要求原样/仅输出时生效，避免普通问答中本来有语义的反引号或
+    引号被改写。循环至多三次，用于兼容模型偶尔同时加代码围栏和行内代码的
+    情形；这不是宽松的答案修复，解释文字、错误内容等仍会保留并被 exact
+    verifier 拒绝。
+    """
+    # 结构化任务的引号可能是 JSON 语法的一部分（例如 JSON string），绝不能
+    # 因为任务同时写了“仅返回 JSON”就把它当成展示包装删除。
+    if not _STRICT_RAW_OUTPUT_RE.search(task) or _STRUCTURED_OUTPUT_TASK_RE.search(task):
+        return value
+
+    normalized = value.strip()
+    for _ in range(3):
+        code_fence = _MARKDOWN_CODE_FENCE_RE.fullmatch(normalized)
+        if code_fence is not None:
+            normalized = code_fence["content"].strip()
+            continue
+
+        inline_code = _INLINE_CODE_WRAPPER_RE.fullmatch(normalized)
+        if inline_code is not None:
+            normalized = inline_code["content"].strip()
+            continue
+
+        quoted = _QUOTED_WRAPPER_RE.fullmatch(normalized)
+        if quoted is not None:
+            normalized = next(
+                content for content in quoted.groups() if content is not None
+            ).strip()
+            continue
+
+        break
+    return normalized
 
 
 def _find_element_role(obs: ObserveResult, selector: str | None) -> str | None:
@@ -526,6 +576,7 @@ class AgentController:
                     done_value = action["value"]
                     assert done_value is not None
                     completed_value = _complete_done_value(task, done_value, confirmed_facts)
+                    completed_value = _normalize_strict_done_value(task, completed_value)
                     if completed_value != done_value:
                         action = LLMAction(
                             action="done", selector=action["selector"], text=action["text"],
