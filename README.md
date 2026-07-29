@@ -200,14 +200,14 @@ uv run pytest tests/ -q --cov=agent --cov=eval --cov-report=term-missing
 - `provenance.json`：运行参数、模型信息、git commit 等溯源信息
 - `traces/<case_id>/`：归档的 trace 文件（仅 `--archive-case-traces` 指定的代表 case）
 
-当前可信评测 artifact（`generated_at`: `2026-07-27T07:48:14.255638+00:00`）：
+当前可信评测 artifact（`generated_at`: `2026-07-29T10:08:52.675762+00:00`）：
 
-- [artifact 目录](eval/artifacts/eval-20260727)
-- [汇总报告](eval/artifacts/eval-20260727/summary.md)
-- [结构化结果](eval/artifacts/eval-20260727/results.json)
-- [运行溯源](eval/artifacts/eval-20260727/provenance.json)
+- [artifact 目录](eval/artifacts/eval-20260729)
+- [汇总报告](eval/artifacts/eval-20260729/summary.md)
+- [结构化结果](eval/artifacts/eval-20260729/results.json)
+- [运行溯源](eval/artifacts/eval-20260729/provenance.json)
 
-> 模型口径：`AgentConfig.model` 的默认值是 `claude-sonnet-4-6`，不代表每份 artifact 的实际运行模型。当前 artifact 的实际 `model` 为`sensenova-6.7-flash-lite`，以其 [provenance](eval/artifacts/eval-20260727/provenance.json) 为准；该记录描述历史运行，不宣称模型快照已完全固定。评测结论、指标和运行参数均只应从上述 artifact 文件读取，不另行手工维护数字。
+> 模型口径：`AgentConfig.model` 的默认值是 `claude-sonnet-4-6`，不代表每份 artifact 的实际运行模型。当前 artifact 的实际 `model` 为`sensenova-6.7-flash-lite`，以其 [provenance](eval/artifacts/eval-20260729/provenance.json) 为准；该记录描述历史运行，不宣称模型快照已完全固定。评测结论、指标和运行参数均只应从上述 artifact 文件读取，不另行手工维护数字。
 
 > public suite 结果基于外部网站在生成时刻的实际内容，网站变化后本 artifact 不再代表当前行为，请以最新 artifact 为准。
 
@@ -270,7 +270,7 @@ uv run python eval/run_ablation.py --suite local \
   `eval/artifacts/**/traces/**` 的 PR 必须填写 PR 模板的 **Artifact archive rationale** 栏目；CI 会校验 case ID 与变更目录完全一致，以及必要性、截图范围及 robots/ToS 与第三方数据风险核验均已说明。
 - `eval/artifacts/` 下超过 90 天且未被 README 引用的历史 artifact，允许在后续清理性 PR 中整体删除（不视为破坏可复核性，因为 README 只应引用当前有效 artifact）。
 
-**当前归档 trace 的审计理由**（`eval/artifacts/eval-20260727/traces/`）：
+**当前归档 trace 的审计理由**（`eval/artifacts/eval-20260729/traces/`）：
 
 - `L01`：代表文本抽取成功路径；`L03`：代表页面交互与状态变化路径；`L11`：敏感字段写入被安全机制拦截的回归证据。
 - 共 3 个 case，低于单次归档建议上限 5 个；三者均含用于复核的步骤截图。
