@@ -91,9 +91,12 @@ def test_report_metrics_match_artifact_runs():
     assert f"- **git commit**：`{payload['git_commit']}`" in report
     assert f"- **prompt_fingerprint**：`{payload['prompt_fingerprint']}`" in report
     assert f"- **run_count_per_group**：`{payload['run_count_per_group']}`" in report
+    dom_pct = dom_success / len(dom_runs) * 100
+    vision_pct = vision_success / len(vision_runs) * 100
     assert (
-        f"| task_success_rate | {dom_success}/{len(dom_runs)}（100.0%） | "
-        f"{vision_success}/{len(vision_runs)}（100.0%） | 0 |"
+        f"| task_success_rate | {dom_success}/{len(dom_runs)}（{dom_pct:.1f}%） | "
+        f"{vision_success}/{len(vision_runs)}（{vision_pct:.1f}%） | "
+        f"{vision_success - dom_success:+d} |"
     ) in report
     assert (
         f"| step_success_rate | {dom_step_success}/{dom_step_total}（100%） | "
@@ -101,7 +104,8 @@ def test_report_metrics_match_artifact_runs():
     ) in report
     assert (
         f"| task_success_rate | {dom_success}/{len(dom_runs)} | "
-        f"{vision_success}/{len(vision_runs)} | +0 |"
+        f"{vision_success}/{len(vision_runs)} | "
+        f"{vision_success - dom_success:+d} |"
     ) in summary
     assert "| step_success_rate | 100% | 100% | +0% |" in summary
 

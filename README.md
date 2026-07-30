@@ -230,7 +230,7 @@ uv run python eval/run_ablation.py --suite local \
 >
 > **模型快照说明**：`model` 字段记录的是供应商别名，供应商可能对别名指向的底层模型做未公示更新，历史 artifact 的可复现性受此限制（详见 artifact 中的 `model_pinning_caveat` 字段）。
 
-当前消融结论仅以 [ablation-20260729 artifact](eval/artifacts/ablation-20260729/ablation_results.json) 为准：在 L01–L10 上每 case 运行 3 次（每组 30 条纳入 runs），DOM-only 与 DOM+Vision 的成功率均为 30/30；平均步数分别为 2.300 与 2.200，DOM+Vision 存在约 4.3% 的轻微效率信号，但差异仅 0.100 步且集中在少数 case，尚不能证明稳定的普遍优势。详见 [消融报告](eval/ablation_report.md)。
+当前消融结论仅以 [ablation-20260730 artifact](eval/artifacts/ablation-20260730/ablation_results.json) 为准：在 L01–L10 上每 case 运行 3 次（每组 30 条纳入 runs），DOM-only 成功率为 28/30、DOM+Vision 为 30/30（+2）；平均步数分别为 2.367 与 2.100，DOM+Vision 相对降幅约 11.3%，但部分来自 DOM-only 失败 run 的高步数，排除后降幅收窄。两条 DOM-only 失败均仅出现在第 1 轮，尚不能证明 Vision 具有稳定优势。详见 [消融报告](eval/ablation_report.md)。
 
 ### Trace 格式说明（trace_schema_version=3）
 
