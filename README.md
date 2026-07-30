@@ -302,7 +302,7 @@ uv run python eval/run_ablation.py --suite local \
 
 归档到 Git 的截图/文本仅用于内部工程可复核目的。若目标站点存在明确的 robots/ToS 限制自动化抓取或存档，对应 case 应改为不归档 trace（仅保留 pass/fail 摘要），由实现者在归档前逐 case 确认。
 
-归档前会校验 trace 的 v2 必填证据字段与 `privacy_redaction_version`；校验失败不会发布 artifact。artifact 采用临时目录完成写入后再发布，失败不会留下可被误认为有效证据的半成品目录。
+归档前会校验 trace 的 v3 完整性要求：`trace_schema_version=3`、`privacy_redaction_version=1`、observation/execution 证据字段及安全截图省略规则；校验失败不会发布 artifact。artifact 采用临时目录完成写入后再发布，失败不会留下可被误认为有效证据的半成品目录。
 
 ---
 
