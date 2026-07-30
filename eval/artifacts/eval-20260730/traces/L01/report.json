@@ -1,0 +1,14 @@
+{
+  "run_id": "run-20260730-164555-432eb71b",
+  "task_id": "L01",
+  "task": "找到页面上的版本号，返回完整版本字符串。最终答案必须严格满足任务要求，禁止添加任何解释文字",
+  "url": "http://localhost:8080/text_find.html",
+  "success": true,
+  "output": "v2.3.1",
+  "steps": 1,
+  "duration_s": 3.47,
+  "fail_reason": null,
+  "trace_file": "traces/run-20260730-164555-432eb71b/trace.jsonl",
+  "last_screenshot": "traces/run-20260730-164555-432eb71b/step-001.png",
+  "privacy_redaction_version": 1
+}
