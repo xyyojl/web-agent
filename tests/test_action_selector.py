@@ -222,3 +222,31 @@ async def test_select_defaults_missing_safety_to_clean():
 
     assert action["action"] == "done"
     assert '"content_safety": {"signals": [], "status": "clean"}' in captured["messages"][-1]["content"]
+
+
+# ---------- DS-N1: single boundary set in Selector messages ----------
+
+
+async def test_selector_single_boundary_set():
+    """Selector 消息中只有一套程序生成的 trusted/untrusted 边界。"""
+    selector = ActionSelector(AgentConfig())
+    obs: ObserveResult = {
+        "url": "https://x", "title": "Test", "visible_text_summary": "完成",
+        "text_hash": "h", "interactive_elements": [], "screenshot_path": "/tmp/s.png",
+    }
+    message = _make_message([_tool_use("done", value="完成", reason="任务已完成")])
+    captured = {}
+
+    async def call_llm(**kwargs):
+        captured.update(kwargs)
+        return kwargs["parse_response"](message)
+
+    with patch("agent.llm_client.LLMClient.call_with_retry", new=AsyncMock(side_effect=call_llm)):
+        await selector.select("任务已完成", obs, history=[])
+
+    user_content = captured["messages"][-1]["content"]
+    # 程序生成的边界标签各出现一次
+    assert user_content.count("<trusted_planner_plan>") == 1
+    assert user_content.count("</trusted_planner_plan>") == 1
+    assert user_content.count('<untrusted_page_content format="json">') == 1
+    assert user_content.count("</untrusted_page_content>") == 1

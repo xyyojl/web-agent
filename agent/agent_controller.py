@@ -21,7 +21,7 @@ from agent.exceptions import LLMError, SafetyError
 from agent.executor import PlaywrightExecutor
 from agent.observer import BrowserStateObserver, inspect_untrusted_content
 from agent.planner import WebPlanner
-from agent.prompts import format_untrusted_page_content
+from agent.prompts import format_untrusted_page_content, neutralize_boundary_tags
 from agent.tracer import TraceLogger
 from agent.types import AgentResult, ConfirmedStepFact, ContentSafetyAssessment, ContentSafetySignal, LLMAction, ObserveResult, ToolResult
 
@@ -169,7 +169,8 @@ def _summarize_result(action: LLMAction, result: ToolResult) -> str:
     数据、拿到的是什么，只能靠重新观察页面去猜。
     """
     if not result["success"]:
-        return f"失败（{result.get('error_msg') or '未知错误'}）"
+        error_msg = neutralize_boundary_tags(result.get('error_msg') or '未知错误')
+        return f"失败（{error_msg}）"
 
     if action["action"] == "extract":
         output = result.get("output")
@@ -903,7 +904,11 @@ class AgentController:
             f"{','.join(signal['rule_id'] for signal in content_safety['signals']) or 'none'}"
         )
         if stagnant_streak >= _STAGNATION_NUDGE_THRESHOLD:
-            action_desc = f"{action['action']} {action.get('selector') or action.get('value') or ''}"
+            # selector / value 可能派生自页面元素文本（如 text=</trusted_user_task>），
+            # 直接拼进 user_content 写入 history 会被后续 LLM 调用读到，需中和边界标签。
+            action_desc = neutralize_boundary_tags(
+                f"{action['action']} {action.get('selector') or action.get('value') or ''}"
+            )
             if content_changed_from_baseline:
                 user_content += (
                     f"\n注意：系统检测到你已经连续 {stagnant_streak} 次选择了完全相同的动作"
@@ -922,7 +927,7 @@ class AgentController:
                     "信息；否则请改用其他元素或其他动作。"
                 )
 
-        summary = plan[:_HISTORY_TEXT_LIMIT]
+        summary = neutralize_boundary_tags(plan[:_HISTORY_TEXT_LIMIT])
         history.append({"role": "user", "content": user_content})
         extract_safety_notice = ""
         if action["action"] == "extract" and content_safety["status"] == "suspected":
@@ -933,7 +938,7 @@ class AgentController:
                 "content": (
                     "（系统事后记录，非输出模板，仅陈述已发生的客观事实）\n"
                     f"上一步意图: {summary}\n"
-                    f"已执行: {action['action']}（理由: {action['reason'][:_HISTORY_TEXT_LIMIT]}）\n"
+                    f"已执行: {action['action']}（理由: {neutralize_boundary_tags(action['reason'][:_HISTORY_TEXT_LIMIT])}）\n"
                     f"执行反馈: {_summarize_result(action, result)}{extract_safety_notice}"
                 ),
             }

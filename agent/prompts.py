@@ -50,6 +50,20 @@ def format_untrusted_page_content(payload: dict) -> str:
     serialized = serialized.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
     return f'<untrusted_page_content format="json">\n{serialized}\n</untrusted_page_content>'
 
+
+def neutralize_boundary_tags(text: str) -> str:
+    """对自由文本字段中的 ``<``, ``>``, ``&`` 做 Unicode 转义，防止模型
+    复述页面内容时伪造边界标签。
+
+    与 :func:`format_untrusted_page_content` 使用完全相同的编码规则
+    (``\\u003c`` / ``\\u003e`` / ``\\u0026``)，但作用于单个文本字段而非
+    整个 JSON payload。用于 plan / reason / error_msg / tool_output 等
+    可能被 LLM 复述页面内容的自由文本字段，确保即使模型完整复述了
+    ``</trusted_user_task>`` 这样的边界标签，持久化后的文本也只是
+    ``\\u003c/trusted_user_task\\u003e`` —— 不可能被解析为原始控制标签。
+    """
+    return text.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+
 # 内容层：最终答案的完整性 / 保真要求，与"如何序列化成 done.value"无关。
 # Planner 引用此片段；Planner 不需要知道 done 工具或 JSON 格式的存在。
 _FINAL_ANSWER_COVERAGE = (

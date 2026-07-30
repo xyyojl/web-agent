@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from agent.types import AgentResult, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
 from agent.privacy import extract_sensitive_values, redact_data, redact_text
+from agent.prompts import neutralize_boundary_tags
 
 # [Y3-2] Trace JSONL schema 版本号。v3 在 v2 的 observation / tool_output
 # 证据字段之上新增 screenshot_omission_reason，用于区分截图真正缺失与
@@ -231,6 +232,38 @@ class TraceLogger:
             "interactive_elements": redact_data(safe_elements, self._sensitive_values),
         }
 
+    @staticmethod
+    def _neutralize(value: str | None) -> str | None:
+        """对文本字段做边界标签中和，``None`` 保持 ``None``。"""
+        if value is None:
+            return None
+        return neutralize_boundary_tags(value)
+
+    @staticmethod
+    def _neutralize_observation(observation: dict) -> dict:
+        """对 observation 中的页面派生文本字段做边界标签中和。
+
+        仅处理可能包含页面内容的字符串字段（title / visible_text_summary /
+        interactive_elements 的 name / href / selector），text_hash 等
+        系统生成字段不受影响。
+        """
+        safe = dict(observation)
+        safe["title"] = TraceLogger._neutralize(safe.get("title"))
+        safe["visible_text_summary"] = TraceLogger._neutralize(safe.get("visible_text_summary"))
+        elements = safe.get("interactive_elements")
+        if isinstance(elements, list):
+            safe_elements = []
+            for el in elements:
+                if isinstance(el, dict):
+                    safe_el = dict(el)
+                    for key in ("name", "href", "selector"):
+                        safe_el[key] = TraceLogger._neutralize(safe_el.get(key))
+                    safe_elements.append(safe_el)
+                else:
+                    safe_elements.append(el)
+            safe["interactive_elements"] = safe_elements
+        return safe
+
     def record(
         self,
         step: int,
@@ -284,22 +317,26 @@ class TraceLogger:
             screenshot_path = ""
             screenshot_omission_reason = f"content_safety_{effective_safety['status']}"
 
+        # DS-N1: 在 _redact 之后对可能包含页面派生内容的动态文本字段
+        # 做 Unicode 转义中和，确保模型复述的 </trusted_user_task> 等
+        # 边界标签不以原始形式进入 trace JSONL。suspected 策略的固定
+        # 替换文本不含 <>&，中和函数对它们是幂等的。
         entry = {
             # --- 现有顶层字段（保留，向后兼容） ---
             "run_id": self.run_id,
             "step": step,
             "timestamp": self._now_iso(),
             "url": obs.get("url"),
-            "plan": self._redact(_SUSPECTED_PLAN if suspected else plan),
+            "plan": self._neutralize(self._redact(_SUSPECTED_PLAN if suspected else plan)),
             "action": action.get("action"),
             # type action 的 selector 也可能复述输入值；和 plan/reason/error
-            # 一样经过已登记值的脱敏，保留正常 selector 供安全复盘。
-            "selector": None if suspected else self._redact(action.get("selector")),
+            # 一样经过已登记值的脱敏 + 边界标签中和，保留正常 selector 供安全复盘。
+            "selector": None if suspected else self._neutralize(self._redact(action.get("selector"))),
             "selector_level": self._resolve_selector_level(action, result),
             "success": result.get("success"),
             "page_changed": result.get("page_changed"),
-            "error_msg": self._redact(_SUSPECTED_ERROR if suspected and result.get("error_msg") else result.get("error_msg")),
-            "reason": self._redact(_SUSPECTED_REASON if suspected else action.get("reason")),
+            "error_msg": self._neutralize(self._redact(_SUSPECTED_ERROR if suspected and result.get("error_msg") else result.get("error_msg"))),
+            "reason": self._neutralize(self._redact(_SUSPECTED_REASON if suspected else action.get("reason"))),
             "screenshot": screenshot_path,
             "screenshot_omission_reason": screenshot_omission_reason,
             "duration_ms": duration_ms,
@@ -307,8 +344,8 @@ class TraceLogger:
             # --- DS-Y3 新增字段 ---
             "trace_schema_version": _TRACE_SCHEMA_VERSION,
             "privacy_redaction_version": _PRIVACY_REDACTION_VERSION,
-            "observation": observation,
-            "tool_output": tool_output,
+            "observation": self._neutralize_observation(observation),
+            "tool_output": self._neutralize(tool_output),
             "tool_output_truncated": tool_output_truncated,
             "tool_output_sha256": tool_output_sha256,
         }

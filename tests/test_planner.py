@@ -189,3 +189,27 @@ async def test_plan_passes_task_and_history_into_messages():
     assert captured["messages"][-1]["role"] == "user"
     assert '"content_safety": {"signals": [], "status": "clean"}' in captured["messages"][-1]["content"]
     assert captured["system"] is not None
+
+
+# ---------- DS-N1: single boundary set in Planner messages ----------
+
+
+async def test_planner_single_boundary_set():
+    """Planner 消息中只有一套程序生成的 trusted/untrusted 边界。"""
+    planner = WebPlanner(AgentConfig())
+    message = _make_message("下一步计划")
+    captured = {}
+
+    async def _call(**kwargs):
+        captured.update(kwargs)
+        return kwargs["parse_response"](message)
+
+    with patch("agent.llm_client.LLMClient.call_with_retry", new=AsyncMock(side_effect=_call)):
+        await planner.plan("完成表单", _obs(), history=[])
+
+    user_content = captured["messages"][-1]["content"]
+    # 程序生成的边界标签各出现一次
+    assert user_content.count("<trusted_user_task>") == 1
+    assert user_content.count("</trusted_user_task>") == 1
+    assert user_content.count('<untrusted_page_content format="json">') == 1
+    assert user_content.count("</untrusted_page_content>") == 1
