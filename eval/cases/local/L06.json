@@ -6,5 +6,8 @@
   "url": "http://localhost:8080/form_fill.html",
   "expected_output": "en",
   "verify_mode": "contains",
-  "difficulty": "medium"
+  "difficulty": "medium",
+  "level": "L1",
+  "capability": "执行",
+  "expected_failure_mode": "可能用 click 而不是 select 操作下拉框，在 headless 下无法真正选中 English。"
 }

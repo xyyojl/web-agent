@@ -6,5 +6,8 @@
   "url": "https://github.com/langchain-ai/langchain",
   "expected_output": "uv add langchain",
   "verify_mode": "exact",
-  "difficulty": "low"
+  "difficulty": "low",
+  "level": "L1",
+  "capability": "感知",
+  "expected_failure_mode": "LangChain 文档结构调整或模型附加解释文字，都会让 exact 比对失败。"
 }

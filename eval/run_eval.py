@@ -2,7 +2,7 @@
 汇总 6 项指标并生成 eval_summary.md。
 
 用法：
-    uv run python eval/run_eval.py --suite local     # 本地 10 条
+    uv run python eval/run_eval.py --suite local     # 本地 26 条
     uv run python eval/run_eval.py --suite public    # 公开 5 条
     uv run python eval/run_eval.py --suite all       # 全部
 

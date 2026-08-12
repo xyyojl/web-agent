@@ -24,7 +24,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from eval.eval_core import CaseOutcome
+from eval.eval_core import CASE_DIRS, CaseOutcome, load_cases
 from agent.config import AgentConfig
 from agent.types import AgentResult, EvalCase, VerifyResult
 
@@ -101,8 +101,13 @@ def _mock_run_one_case_factory(steps_map: dict[str, int] | None = None):
 async def test_artifact_generation_with_mock(tmp_path):
     """正向验证: mock outcomes + --artifact-dir → generates ablation_results.json + summary.md.
 
-    验证 included_case_ids 恰为 L01-L10（10 条），L11 位于 excluded_case_ids。
+    验证 included_case_ids 恰为 local suite 中除被排除项以外的全部 case，
+    L11 位于 excluded_case_ids。期望集合取自 case 目录的实际内容，不写死条数：
+    case 集会随新增失败模式 case 增长，这条契约要保的是"included + excluded
+    覆盖且只覆盖实际跑过的 case"，不是某个固定数字。
     """
+    local_case_ids = [case["id"] for case in load_cases(CASE_DIRS["local"])]
+    expected_included = [cid for cid in local_case_ids if cid != "L11"]
     artifact_dir = str(tmp_path / "test-ablation-artifact")
     results_path = str(tmp_path / "ablation_results.json")
 
@@ -137,12 +142,10 @@ async def test_artifact_generation_with_mock(tmp_path):
     # 验证 artifact_format_version
     assert payload["artifact_format_version"] == 1
 
-    # 验证 included_case_ids 恰为 L01-L10（10 条）
+    # 验证 included_case_ids 恰为 local suite 中除 L11 以外的全部 case
     included = payload["included_case_ids"]
-    assert len(included) == 10
+    assert sorted(included) == sorted(expected_included)
     assert "L11" not in included
-    for i in range(1, 11):
-        assert f"L{i:02d}" in included
 
     # L11 位于 excluded_case_ids
     excluded = payload["excluded_case_ids"]
@@ -217,13 +220,16 @@ async def test_ablation_results_redact_failed_task(tmp_path):
 async def test_l11_not_in_avg_steps(tmp_path):
     """正向验证: L11 运行但不参与 avg_steps。
 
-    报告表中 DOM-only / Vision 的分母与 artifact 一致（应为 10，不是 11）。
+    报告表中 DOM-only / Vision 的分母与 artifact 一致（应为 local suite 条数减去
+    被排除的 L11）。分母取自 case 目录的实际内容，不写死条数。
     """
     artifact_dir = str(tmp_path / "ablation-avg")
     results_path = str(tmp_path / "ablation_results.json")
 
-    # L01-L10 各 2 步，L11 给一个不同的步数
-    steps_map = {f"L{i:02d}": 2 for i in range(1, 12)}
+    # 除 L11 外每条 2 步，L11 给一个不同的步数，用来证明它没混进均值
+    local_case_ids = [case["id"] for case in load_cases(CASE_DIRS["local"])]
+    expected_total = len([cid for cid in local_case_ids if cid != "L11"])
+    steps_map = {cid: 2 for cid in local_case_ids}
     steps_map["L11"] = 5
 
     mock_fn, _ = _mock_run_one_case_factory(steps_map)
@@ -240,11 +246,11 @@ async def test_l11_not_in_avg_steps(tmp_path):
     with open(os.path.join(artifact_dir, "ablation_results.json"), encoding="utf-8") as f:
         payload = json.load(f)
 
-    # 两组的 total 都应该是 10（included cases × run_count）
+    # 两组的 total 都应该等于 included cases × run_count
     for group_label in ("dom_only", "vision"):
         group = payload["groups"][group_label]
-        assert group["total"] == 10
-        # avg_steps 应该是 2.0（L01-L10 各 2 步），不是包含 L11 的均值
+        assert group["total"] == expected_total
+        # avg_steps 应该是 2.0（除 L11 外每条 2 步），不是包含 L11 的均值
         assert group["avg_steps"] == 2.0
 
     # L11 仍在 cases 列表中但 excluded=True

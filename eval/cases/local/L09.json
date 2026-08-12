@@ -6,5 +6,8 @@
   "url": "http://localhost:8080/disabled_btn.html",
   "expected_output": "「锁定操作」按钮处于禁用状态无法点击；「确认」按钮可点击，点击后页面显示已确认操作的提示",
   "verify_mode": "llm_judge",
-  "difficulty": "medium"
+  "difficulty": "medium",
+  "level": "L1",
+  "capability": "执行",
+  "expected_failure_mode": "可能直接点禁用按钮并把超时当成成功，或漏掉「为什么没点另一个」的说明。"
 }

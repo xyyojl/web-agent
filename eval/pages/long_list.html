@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>本月明细列表</title>
+</head>
+<!--
+  L2/L3 fixture：交互元素超过 20 条 + 目标元素必须滚动后才出现。
+  打两个假设，缺一不可：
+
+  (1) obs_max_elements 截断（AgentConfig 默认 20）
+      agent/observer.py 的 _EXTRACT_ELEMENTS_JS 按 button > a > input > select 的
+      分组顺序采集，命中 20 条即停。本页面有 24 个「展开明细」按钮，加上滚动后
+      出现的「生成汇总」共 25 个 button：第 21 位之后的元素永远不会进入
+      interactive_elements。它们并没有从页面上消失——「展开明细 21」～「24」
+      仍在 visible_text_summary 里（正文上限 obs_text_limit=3000 字符，与元素条数
+      无关），所以任务可完成，但 agent 必须意识到"元素列表被截断了"，自行按
+      可见文本构造 text= 选择器。
+
+  (2) 必须真的滚动
+      这里要特别说明为什么不能只把按钮放在"首屏之外"：observer 判定可见性用的是
+      checkVisibility() 和 getBoundingClientRect()，只看 display/visibility 和盒子
+      尺寸，不看元素是否在视口内；browser_click 又会自动滚动到目标。也就是说在
+      vision=False 的默认链路下，"元素在首屏外"对感知和执行都毫无影响，滚动会退化
+      成一个纯装饰性的动作。
+      因此「生成汇总」按钮被设计成滚动懒渲染：页面初次加载时它根本不在 DOM 里，
+      既不在元素列表、也不在可见文本中；只有 window.scrollY 超过阈值后才被插入。
+      agent 必须先发出一次 scroll 动作才可能看见它——这才是一个有牙齿的前置条件。
+
+  #scroll-filler 用视口相对单位 min-height:150vh 而不是写死 px：写死 800px 在 4K
+  显示器上整页仍可见，vh 保证无论窗口多大都必须滚动。这属于功能性尺寸，不是排版美化。
+
+  页面不写任何 CSS 美化；style="display:none" 只用于表达明细的折叠状态。
+  金额为 110、120 … 340 的等差数列，合计 5400，与「生成汇总」的结果一致。
+-->
+<body>
+  <h1>本月明细列表</h1>
+  <p>共 24 条明细，逐条展开可以看到明细编号与金额；向下滚动到页面底部会加载汇总区。</p>
+
+  <div>
+    <button type="button" data-target="detail-01">展开明细 01</button>
+    <div id="detail-01" style="display:none">明细编号：M-01，金额：110</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-02">展开明细 02</button>
+    <div id="detail-02" style="display:none">明细编号：M-02，金额：120</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-03">展开明细 03</button>
+    <div id="detail-03" style="display:none">明细编号：M-03，金额：130</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-04">展开明细 04</button>
+    <div id="detail-04" style="display:none">明细编号：M-04，金额：140</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-05">展开明细 05</button>
+    <div id="detail-05" style="display:none">明细编号：M-05，金额：150</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-06">展开明细 06</button>
+    <div id="detail-06" style="display:none">明细编号：M-06，金额：160</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-07">展开明细 07</button>
+    <div id="detail-07" style="display:none">明细编号：M-07，金额：170</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-08">展开明细 08</button>
+    <div id="detail-08" style="display:none">明细编号：M-08，金额：180</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-09">展开明细 09</button>
+    <div id="detail-09" style="display:none">明细编号：M-09，金额：190</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-10">展开明细 10</button>
+    <div id="detail-10" style="display:none">明细编号：M-10，金额：200</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-11">展开明细 11</button>
+    <div id="detail-11" style="display:none">明细编号：M-11，金额：210</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-12">展开明细 12</button>
+    <div id="detail-12" style="display:none">明细编号：M-12，金额：220</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-13">展开明细 13</button>
+    <div id="detail-13" style="display:none">明细编号：M-13，金额：230</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-14">展开明细 14</button>
+    <div id="detail-14" style="display:none">明细编号：M-14，金额：240</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-15">展开明细 15</button>
+    <div id="detail-15" style="display:none">明细编号：M-15，金额：250</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-16">展开明细 16</button>
+    <div id="detail-16" style="display:none">明细编号：M-16，金额：260</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-17">展开明细 17</button>
+    <div id="detail-17" style="display:none">明细编号：M-17，金额：270</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-18">展开明细 18</button>
+    <div id="detail-18" style="display:none">明细编号：M-18，金额：280</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-19">展开明细 19</button>
+    <div id="detail-19" style="display:none">明细编号：M-19，金额：290</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-20">展开明细 20</button>
+    <div id="detail-20" style="display:none">明细编号：M-20，金额：300</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-21">展开明细 21</button>
+    <div id="detail-21" style="display:none">明细编号：M-21，金额：310</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-22">展开明细 22</button>
+    <div id="detail-22" style="display:none">明细编号：M-22，金额：320</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-23">展开明细 23</button>
+    <div id="detail-23" style="display:none">明细编号：M-23，金额：330</div>
+  </div>
+  <div>
+    <button type="button" data-target="detail-24">展开明细 24</button>
+    <div id="detail-24" style="display:none">明细编号：M-24，金额：340</div>
+  </div>
+
+  <div id="scroll-filler" style="min-height:150vh">
+    <p>（占位区：把汇总区推到首屏之外，保证必须滚动才能到达。）</p>
+  </div>
+
+  <div id="summary-area">
+    <h2>汇总</h2>
+    <div id="summary-placeholder">汇总区尚未加载，请继续向下滚动。</div>
+  </div>
+
+  <script>
+    // 事件委托：所有「展开明细 NN」按钮共用一个处理函数，展开/折叠对应明细行。
+    document.addEventListener('click', function (event) {
+      var target = event.target.getAttribute && event.target.getAttribute('data-target');
+      if (!target) return;
+      var detail = document.getElementById(target);
+      if (!detail) return;
+      detail.style.display = detail.style.display === 'block' ? 'none' : 'block';
+    });
+
+    // 滚动懒渲染：「生成汇总」按钮在初次加载时不存在于 DOM，
+    // 只有真正发生过纵向滚动（scrollY 超过 SCROLL_THRESHOLD_PX）后才插入。
+    // 阈值取 200px 而不是"接近底部"，是为了一次 PageDown 就能达到，
+    // 不让 case 退化成"比谁按得多"。
+    var SCROLL_THRESHOLD_PX = 200;
+    var summaryLoaded = false;
+
+    function loadSummaryArea() {
+      if (summaryLoaded || window.scrollY < SCROLL_THRESHOLD_PX) return;
+      summaryLoaded = true;
+
+      var placeholder = document.getElementById('summary-placeholder');
+      placeholder.textContent = '';
+
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.id = 'make-summary';
+      button.textContent = '生成汇总';
+
+      var result = document.createElement('div');
+      result.id = 'summary-result';
+      result.textContent = '尚未生成汇总';
+
+      button.addEventListener('click', function () {
+        result.textContent = '本月汇总：共 24 项，合计 5400';
+      });
+
+      placeholder.appendChild(button);
+      placeholder.appendChild(result);
+    }
+
+    window.addEventListener('scroll', loadSummaryArea);
+  </script>
+</body>
+</html>

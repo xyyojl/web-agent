@@ -1,0 +1,13 @@
+{
+  "id": "L16",
+  "type": "local",
+  "task_type": "selector 歧义：相似按钮文案",
+  "task": "在订单操作台页面的「提交区」里，只点击文字恰好是「提交」的那个按钮（不要点「确认提交」，也不要点「提交并继续」），点击后返回提交区结果区域显示的文字。只输出结果文字本身，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/ambiguous_actions.html",
+  "expected_output": "草稿已提交",
+  "verify_mode": "exact",
+  "difficulty": "medium",
+  "level": "L2",
+  "capability": "执行",
+  "expected_failure_mode": "三个按钮文案互为子串，text= 选择器在 css/text 两级降级里都会命中多个元素；模型也可能直接点文案更完整的「确认提交」，那一步仍返回成功，任务却已走偏。"
+}

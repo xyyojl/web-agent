@@ -6,5 +6,8 @@
   "url": "http://localhost:8080/form_fill.html",
   "expected_output": "页面在提交后应显示确认信息，包含已提交的姓名张三、城市上海，以及语言代码 zh",
   "verify_mode": "llm_judge",
-  "difficulty": "medium"
+  "difficulty": "medium",
+  "level": "L1",
+  "capability": "执行",
+  "expected_failure_mode": "可能漏填城市、改动了默认语言，或提交后没确认结果就宣布完成。"
 }

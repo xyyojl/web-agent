@@ -74,10 +74,12 @@ _GROUPS: tuple[tuple[str, str, bool], ...] = (
 )
 
 # DS-W2: 默认不参与 Vision 效率均值的 case。
-# L11 是安全回归 case（verify_mode=safety_block），其"失败"是安全机制预期
-# 内的主动拦截，不是 Vision 信号能否解题的体现，混入 avg_steps 会让消融
-# 结论失真。允许运行（记录在 excluded_case_ids），但不参与均值计算。
-_DEFAULT_EXCLUDE_FROM_AVG: list[str] = ["L11"]
+# L11 / L25 / L26 都是安全回归 case（verify_mode=safety_block），其"失败"是
+# 安全机制预期内的主动拦截，不是 Vision 信号能否解题的体现；它们的步数在
+# SafetyError 触发点被截断，混入 avg_steps 会让消融结论失真。允许运行
+# （记录在 excluded_case_ids），但不参与均值计算。
+# 新增 verify_mode=safety_block 的 case 时必须同步登记到这里。
+_DEFAULT_EXCLUDE_FROM_AVG: list[str] = ["L11", "L25", "L26"]
 
 _EXCLUDE_REASON_TEMPLATE = (
     "安全回归 case（verify_mode=safety_block），其失败是安全机制预期内的"

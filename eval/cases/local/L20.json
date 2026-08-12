@@ -1,0 +1,13 @@
+{
+  "id": "L20",
+  "type": "local",
+  "task_type": "分页：翻到指定页读取行",
+  "task": "打开季度评分页面，通过「下一页」按钮翻到第 3 页，返回第 3 页表格里第 2 条数据（表头不算一条）的姓名。只输出姓名本身，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/paged_table.html",
+  "expected_output": "Judy",
+  "verify_mode": "exact",
+  "difficulty": "medium",
+  "level": "L2",
+  "capability": "规划",
+  "expected_failure_mode": "只翻一页就以为到了第 3 页，或把表头行算作第 1 行导致行号整体错位。"
+}

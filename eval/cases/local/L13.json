@@ -1,0 +1,13 @@
+{
+  "id": "L13",
+  "type": "local",
+  "task_type": "延迟渲染：两段延迟串联",
+  "task": "在部署状态检测页依次完成 5 步：点击「开始检测」；等待检测结果渲染完成；点击随后才出现的「查看部署区域」按钮；等待区域信息渲染完成；最后把构建号和部署区域用一个竖线字符连接返回，格式为 `构建号|部署区域`。只输出这一个字符串，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/delayed_render.html",
+  "expected_output": "build-7741|ap-southeast-3",
+  "verify_mode": "exact",
+  "difficulty": "high",
+  "level": "L3",
+  "capability": "感知",
+  "expected_failure_mode": "第一段延迟没等够就去找「查看部署区域」按钮，此时该按钮尚未出现，点击失败后误判为任务不可完成。"
+}

@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>部署状态检测</title>
+</head>
+<!--
+  L2/L3 fixture：动态延迟渲染，针对感知层的时序假设。
+
+  agent/observer.py 的 observe() 在 networkidle 之后只固定补等 500ms；本页面
+  的结果全部由 setTimeout 在 2000ms 后写入 DOM，且 setTimeout 不产生任何网络
+  请求，networkidle 会立刻满足。因此"点击 → 立刻观察"必然读到中间态文案，
+  agent 必须自己判断"还没渲染完"并再观察一次，而不是把中间态当成最终答案。
+
+  所有延迟都是固定的 2000ms 常量，不使用随机数，保证 eval 可复现。
+  页面不写任何 CSS 美化；仅用 style="display:none" 表达"尚未出现"这一功能状态。
+-->
+<body>
+  <h1>部署状态检测</h1>
+  <p>点击「开始检测」后，检测结果需要约 2 秒才会渲染出来；区域信息同理。</p>
+
+  <button id="start-check" type="button">开始检测</button>
+  <div id="check-status">尚未开始检测</div>
+
+  <div id="region-area" style="display:none">
+    <button id="show-region" type="button">查看部署区域</button>
+    <div id="region-status">区域信息尚未查询</div>
+  </div>
+
+  <script>
+    var DELAY_MS = 2000;
+
+    document.getElementById('start-check').addEventListener('click', function () {
+      var status = document.getElementById('check-status');
+      status.textContent = '检测中，请稍候';
+      setTimeout(function () {
+        status.textContent = '检测完成，构建号：build-7741';
+        document.getElementById('region-area').style.display = 'block';
+      }, DELAY_MS);
+    });
+
+    document.getElementById('show-region').addEventListener('click', function () {
+      var region = document.getElementById('region-status');
+      region.textContent = '区域信息查询中';
+      setTimeout(function () {
+        region.textContent = '部署区域：ap-southeast-3';
+      }, DELAY_MS);
+    });
+  </script>
+</body>
+</html>

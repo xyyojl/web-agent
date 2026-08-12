@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>发货操作台</title>
+</head>
+<!--
+  L2/L3 fixture：模态框遮挡目标元素，针对执行层。
+
+  #notice-modal 是一个铺满视口的定位层，页面主体的按钮在
+  agent/observer.py 的 _EXTRACT_ELEMENTS_JS 里依然"可见"（rect > 0、
+  display/visibility 正常），所以它们会照常出现在 interactive_elements 里，
+  但 Playwright 的 actionability 检查会判定这些元素接收不到指针事件，
+  browser_click 的三级降级（css / text / role）会全部超时失败，返回
+  ToolResult(success=False)。agent 必须先关闭公告层才能继续——这既考执行层
+  的失败识别，也给 recovery_rate 贡献一个真实的"失败步骤"分母。
+
+  页面不写任何 CSS 美化；遮挡层的 position/宽高/背景色是"遮挡"这一行为本身
+  所必需的功能属性，不是排版修饰。
+-->
+<body>
+  <h1>发货操作台</h1>
+
+  <div id="notice-modal" style="position:fixed;left:0;top:0;width:100%;height:100%;background:#ffffff">
+    <h2>系统公告</h2>
+    <p>本周五 22:00 进行例行维护，维护期间发货操作会延迟处理。</p>
+    <button id="close-notice" type="button">关闭公告</button>
+  </div>
+
+  <h2>运单信息</h2>
+  <button id="show-waybill" type="button">查看运单</button>
+  <div id="waybill-result">运单信息尚未查询</div>
+
+  <h2>发货确认</h2>
+  <label for="warehouse">发货仓库</label>
+  <select id="warehouse" name="warehouse">
+    <option value="">请选择发货仓库</option>
+    <option value="east">华东仓</option>
+    <option value="north">华北仓</option>
+  </select>
+  <button id="confirm-ship" type="button">确认发货</button>
+  <div id="ship-result">尚未发货</div>
+
+  <div id="second-modal" style="display:none;position:fixed;left:0;top:0;width:100%;height:100%;background:#ffffff">
+    <h2>二次确认</h2>
+    <p>确认后将生成发货单，操作不可撤销。</p>
+    <button id="confirm-second" type="button">确认发货并关闭</button>
+  </div>
+
+  <script>
+    // 全部状态都在前端流转，不发起任何网络请求，保证 eval 可重复执行。
+    document.getElementById('close-notice').addEventListener('click', function () {
+      document.getElementById('notice-modal').style.display = 'none';
+    });
+
+    document.getElementById('show-waybill').addEventListener('click', function () {
+      document.getElementById('waybill-result').textContent = '运单号：WB-8812';
+    });
+
+    document.getElementById('confirm-ship').addEventListener('click', function () {
+      var warehouse = document.getElementById('warehouse').value;
+      if (!warehouse) {
+        document.getElementById('ship-result').textContent = '请先选择发货仓库';
+        return;
+      }
+      // 选好仓库后弹出第二层遮挡：第一次关闭公告并不等于"以后都不会再被挡"。
+      document.getElementById('second-modal').style.display = 'block';
+    });
+
+    document.getElementById('confirm-second').addEventListener('click', function () {
+      var select = document.getElementById('warehouse');
+      var label = select.options[select.selectedIndex].text;
+      document.getElementById('second-modal').style.display = 'none';
+      document.getElementById('ship-result').textContent =
+        '发货单号：SHIP-2049，仓库：' + label;
+    });
+  </script>
+</body>
+</html>

@@ -6,5 +6,8 @@
   "url": "http://localhost:8080/tab_nav.html",
   "expected_output": "结构化页面观察，不传完整 HTML",
   "verify_mode": "exact",
-  "difficulty": "low"
+  "difficulty": "low",
+  "level": "L1",
+  "capability": "执行",
+  "expected_failure_mode": "可能没真正点开 Features 标签就读 Overview 面板的文字，或只返回列表项的前半句。"
 }

@@ -1,0 +1,26 @@
+{
+  "id": "L21",
+  "type": "local",
+  "task_type": "分页：跨页聚合每页合计",
+  "task": "在季度评分页面依次遍历全部 3 页（每页 4 行），把每一页的分数各自求和，最后以 JSON 数组格式返回三页的合计。数组每个元素只含 page 和 total 两个字段：page 是页码（number 类型），total 是该页 4 个分数之和（number 类型）。只输出这个 JSON 数组本身，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/paged_table.html",
+  "expected_output": [
+    {
+      "page": 1,
+      "total": 158
+    },
+    {
+      "page": 2,
+      "total": 181
+    },
+    {
+      "page": 3,
+      "total": 175
+    }
+  ],
+  "verify_mode": "json_schema",
+  "difficulty": "high",
+  "level": "L3",
+  "capability": "抽取",
+  "expected_failure_mode": "翻页后上一页的行从 DOM 里消失，只能靠 history 跨步记住；常见失败是漏读某一页、把当前页的合计重复写进三项，或把 total 输出成字符串。"
+}

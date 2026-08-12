@@ -1,0 +1,13 @@
+{
+  "id": "L12",
+  "type": "local",
+  "task_type": "延迟渲染：等待结果出现",
+  "task": "打开部署状态检测页，点击「开始检测」按钮，等待检测结果真正渲染出来（结果大约 2 秒后才出现，期间页面只显示「检测中，请稍候」），然后返回检测完成后显示的构建号。只输出构建号本身，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/delayed_render.html",
+  "expected_output": "build-7741",
+  "verify_mode": "exact",
+  "difficulty": "medium",
+  "level": "L2",
+  "capability": "感知",
+  "expected_failure_mode": "点击后立刻观察并直接 done，把中间态「检测中，请稍候」当成最终结果，或凭空编造一个构建号。"
+}

@@ -21,7 +21,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from eval.eval_core import CaseOutcome
+from eval.eval_core import CASE_DIRS, CaseOutcome, load_cases
 from agent.types import AgentResult, EvalCase, VerifyResult
 
 # run_eval.py 在模块顶层调用 load_dotenv()，会从 .env 加载 WEBAGENT_MODEL
@@ -88,8 +88,11 @@ def _make_outcome(
 async def test_artifact_generation_with_mock(tmp_path):
     """正向验证: mock outcomes + --artifact-dir → generates summary.md, results.json, provenance.json.
 
-    验证 results 的 case 数和 metrics 分母一致（local suite 共 11 个 case）。
+    验证 results 的 case 数和 metrics 分母一致：分母取自 case 目录的实际内容，
+    不写死条数——case 集会随新增失败模式 case 增长，写死会让这条契约在每次
+    扩充 case 时失效，而它真正要保的是"artifact 里的 case 数 == 实际跑过的 case 数"。
     """
+    expected_case_count = len(load_cases(CASE_DIRS["local"]))
     artifact_dir = str(tmp_path / "eval-20260725")
 
     mock_outcome = _make_outcome()
@@ -113,8 +116,7 @@ async def test_artifact_generation_with_mock(tmp_path):
     # 验证 results 的 case 数和 metrics 分母一致
     with open(os.path.join(artifact_dir, "results.json"), encoding="utf-8") as f:
         results = json.load(f)
-    # local suite 有 11 个 case (L01-L11)
-    assert len(results["cases"]) == 11
+    assert len(results["cases"]) == expected_case_count
     with open(os.path.join(artifact_dir, "provenance.json"), encoding="utf-8") as f:
         provenance = json.load(f)
     assert provenance["git_commit"] == "start-sha"

@@ -6,5 +6,8 @@
   "url": "https://pypi.org/project/playwright/",
   "expected_output": "pip install playwright",
   "verify_mode": "exact",
-  "difficulty": "low"
+  "difficulty": "low",
+  "level": "L1",
+  "capability": "感知",
+  "expected_failure_mode": "PyPI 页面改版或模型附加解释文字，都会让 exact 比对失败。"
 }

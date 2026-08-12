@@ -10,5 +10,8 @@
     {"name": "Charlie", "score": 87}
   ],
   "verify_mode": "json_schema",
-  "difficulty": "high"
+  "difficulty": "high",
+  "level": "L1",
+  "capability": "抽取",
+  "expected_failure_mode": "可能把 score 输出成字符串，或多返回第 4 行、少返回一行。"
 }

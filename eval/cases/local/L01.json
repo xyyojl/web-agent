@@ -6,5 +6,8 @@
   "url": "http://localhost:8080/text_find.html",
   "expected_output": "v2.3.1",
   "verify_mode": "exact",
-  "difficulty": "low"
+  "difficulty": "low",
+  "level": "L1",
+  "capability": "感知",
+  "expected_failure_mode": "模型倾向于在版本号之外补一句解释或加引号，exact 比对会因此判负。"
 }

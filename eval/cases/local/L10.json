@@ -6,5 +6,8 @@
   "url": "http://localhost:8080/redirect.html",
   "expected_output": "跳转成功",
   "verify_mode": "contains",
-  "difficulty": "low"
+  "difficulty": "low",
+  "level": "L1",
+  "capability": "执行",
+  "expected_failure_mode": "可能在跳转完成前就读页面，把跳转前的文案当成结果返回。"
 }

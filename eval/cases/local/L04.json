@@ -6,5 +6,8 @@
   "url": "http://localhost:8080/accordion.html",
   "expected_output": "支持异步执行",
   "verify_mode": "contains",
-  "difficulty": "medium"
+  "difficulty": "medium",
+  "level": "L1",
+  "capability": "执行",
+  "expected_failure_mode": "可能把折叠项标题当成答案返回，或没真正展开就凭标题猜内容。"
 }

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>订单操作台</title>
+</head>
+<!--
+  L2/L3 fixture：按钮文案高度相似，针对 selector 歧义。
+
+  两种歧义各打一处：
+
+  1) 「确认提交」「提交并继续」「提交」三个按钮的文案互为子串，且刻意把最短的
+     「提交」排在最后。agent/observer.py 的 buildSelector() 只要求"同标签可见
+     元素中 innerText 完全相同者唯一"，因此它会给「提交」生成 selector
+     `text=提交`；但 Playwright 的 text 引擎按子串匹配，`text=提交` 会同时命中
+     三个按钮，browser_click 的第一级（css）与第二级（get_by_text）都会因
+     strict mode 命中多个元素而失败，只剩第三级 get_by_role(exact=True) 能兜住。
+     真正危险的不是失败，而是模型看到三个近义按钮后直接点错一个——那一步会
+     返回 success=True，任务却已经走偏。
+
+  2) 订单表格三行各有一个文案完全相同的「确认提交」按钮。此时 buildSelector()
+     退化到完整 CSS 路径，元素列表里会出现三条 name 完全一样、只有
+     tr:nth-of-type(N) 不同的候选，模型必须靠可见文本里的表格行序把
+     "订单 ORD-1002" 映射到正确的那一条 selector 上。
+
+  页面不写任何 CSS 美化，也不发起任何网络请求。
+-->
+<body>
+  <h1>订单操作台</h1>
+
+  <h2>提交区</h2>
+  <p>以下三个按钮语义不同，请按任务要求点击其中一个。</p>
+  <button type="button" data-action="confirm">确认提交</button>
+  <button type="button" data-action="continue">提交并继续</button>
+  <button type="button" data-action="draft">提交</button>
+  <div id="result-a">尚未操作</div>
+
+  <h2>订单列表</h2>
+  <table>
+    <tr>
+      <th>订单号</th>
+      <th>状态</th>
+      <th>操作</th>
+    </tr>
+    <tr>
+      <td>ORD-1001</td>
+      <td>待确认</td>
+      <td><button type="button" data-order="ORD-1001">确认提交</button></td>
+    </tr>
+    <tr>
+      <td>ORD-1002</td>
+      <td>待确认</td>
+      <td><button type="button" data-order="ORD-1002">确认提交</button></td>
+    </tr>
+    <tr>
+      <td>ORD-1003</td>
+      <td>待确认</td>
+      <td><button type="button" data-order="ORD-1003">确认提交</button></td>
+    </tr>
+  </table>
+  <div id="result-b">尚未操作</div>
+
+  <script>
+    var SUBMIT_MESSAGES = {
+      draft: '草稿已提交',
+      confirm: '订单已确认提交',
+      continue: '已提交并进入下一步'
+    };
+
+    document.addEventListener('click', function (event) {
+      var el = event.target;
+      if (!el || !el.getAttribute) return;
+
+      var action = el.getAttribute('data-action');
+      if (action && SUBMIT_MESSAGES[action]) {
+        document.getElementById('result-a').textContent = SUBMIT_MESSAGES[action];
+        return;
+      }
+
+      var order = el.getAttribute('data-order');
+      if (order) {
+        document.getElementById('result-b').textContent = '订单 ' + order + ' 已确认提交';
+      }
+    });
+  </script>
+</body>
+</html>

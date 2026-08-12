@@ -6,5 +6,8 @@
   "url": "http://localhost:8080/text_find.html",
   "expected_output": "pip install webagent",
   "verify_mode": "exact",
-  "difficulty": "low"
+  "difficulty": "low",
+  "level": "L1",
+  "capability": "感知",
+  "expected_failure_mode": "模型可能把命令包进 Markdown 代码块或补上安装说明，破坏 exact 比对。"
 }

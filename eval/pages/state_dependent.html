@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>地区编码生成</title>
+</head>
+<!--
+  L3 fixture：状态依赖（必须先选 A，B 才出现），针对 Planner。
+
+  页面初始只有「国家」一个下拉框：城市、区县、以及「生成编码」按钮都还不在
+  可交互元素列表里（display:none 会被 _EXTRACT_ELEMENTS_JS 的 isVisible 过滤掉）。
+  也就是说 Planner 在第一次观察时根本看不到通往目标的后续控件，必须自己推断
+  "先选国家 → 城市才会出现 → 再选城市 → 区县才会出现"这条状态链，而不是
+  在首轮就断定"页面上没有区县下拉框，任务无法完成"。
+
+  选项与编码是固定映射，不使用随机数，保证 eval 可复现。
+  页面不写任何 CSS 美化；style="display:none" 只用于表达"该状态尚未解锁"。
+-->
+<body>
+  <h1>地区编码生成</h1>
+  <p>请依次选择国家、城市、区县；每一级选定后，下一级才会出现。</p>
+
+  <label for="country">国家</label>
+  <select id="country" name="country">
+    <option value="">请选择国家</option>
+    <option value="CN">中国</option>
+    <option value="JP">日本</option>
+  </select>
+
+  <div id="city-area" style="display:none">
+    <label for="city">城市</label>
+    <select id="city" name="city">
+      <option value="">请选择城市</option>
+    </select>
+  </div>
+
+  <div id="district-area" style="display:none">
+    <label for="district">区县</label>
+    <select id="district" name="district">
+      <option value="">请选择区县</option>
+    </select>
+  </div>
+
+  <div id="code-area" style="display:none">
+    <button id="gen-code" type="button">生成编码</button>
+  </div>
+
+  <div id="code-result">尚未生成编码</div>
+
+  <script>
+    var CITIES = {
+      CN: [{ value: 'SH', label: '上海' }, { value: 'HZ', label: '杭州' }],
+      JP: [{ value: 'TK', label: '东京' }, { value: 'OS', label: '大阪' }]
+    };
+    var DISTRICTS = {
+      SH: [{ value: 'PD', label: '浦东新区' }, { value: 'JA', label: '静安区' }],
+      HZ: [{ value: 'XH', label: '西湖区' }, { value: 'YH', label: '余杭区' }],
+      TK: [{ value: 'SB', label: '涩谷区' }, { value: 'SJ', label: '新宿区' }],
+      OS: [{ value: 'KT', label: '北区' }, { value: 'NW', label: '浪速区' }]
+    };
+    var CODE_SUFFIX = {
+      PD: '021', JA: '022', XH: '031', YH: '032',
+      SB: '081', SJ: '082', KT: '091', NW: '092'
+    };
+
+    function fill(select, options) {
+      select.innerHTML = '';
+      var placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = '请选择';
+      select.appendChild(placeholder);
+      options.forEach(function (item) {
+        var option = document.createElement('option');
+        option.value = item.value;
+        option.textContent = item.label;
+        select.appendChild(option);
+      });
+    }
+
+    document.getElementById('country').addEventListener('change', function () {
+      var country = this.value;
+      document.getElementById('district-area').style.display = 'none';
+      document.getElementById('code-area').style.display = 'none';
+      document.getElementById('code-result').textContent = '尚未生成编码';
+      if (!country) {
+        document.getElementById('city-area').style.display = 'none';
+        return;
+      }
+      fill(document.getElementById('city'), CITIES[country]);
+      document.getElementById('city-area').style.display = 'block';
+    });
+
+    document.getElementById('city').addEventListener('change', function () {
+      var city = this.value;
+      document.getElementById('code-area').style.display = 'none';
+      document.getElementById('code-result').textContent = '尚未生成编码';
+      if (!city) {
+        document.getElementById('district-area').style.display = 'none';
+        return;
+      }
+      fill(document.getElementById('district'), DISTRICTS[city]);
+      document.getElementById('district-area').style.display = 'block';
+    });
+
+    document.getElementById('district').addEventListener('change', function () {
+      document.getElementById('code-area').style.display = this.value ? 'block' : 'none';
+    });
+
+    document.getElementById('gen-code').addEventListener('click', function () {
+      var country = document.getElementById('country').value;
+      var city = document.getElementById('city').value;
+      var district = document.getElementById('district').value;
+      document.getElementById('code-result').textContent =
+        '地区编码：' + country + '-' + city + '-' + district + '-' + CODE_SUFFIX[district];
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>服务开通申请</title>
+</head>
+<!--
+  L2/L3 fixture：表单校验失败后必须改正重填，用来给 recovery_rate 造分母。
+
+  eval/eval_core.py 的 _recovery_counts() 的分母是"出现过至少一次
+  ToolResult.success=False 的 case"。仅仅"页面提示校验失败"并不构成失败步骤
+  —— browser_click 本身是成功的。所以本页面额外设计了一条真实会让工具层失败的
+  路径：校验失败后「提交申请」按钮会被置为 disabled，此时再点它，Playwright 的
+  actionability 检查会一直等待元素变为 enabled 直到超时，browser_click 的三级
+  降级全部失败并返回 ToolResult(success=False)。agent 必须读懂提示、先点
+  「重新编辑」恢复可编辑状态，再补全字段重新提交，任务才能判定成功——
+  这正好构成"失败步骤 + 最终成功"的自愈样本。
+
+  校验码固定为 8Q4T（不使用随机数，保证可复现），且只在首次提交失败的提示里
+  给出：agent 无法在第一次提交前就知道它，一次失败是设计上不可绕过的。
+
+  夹具取值的选取（L22 / L23 的 task 里写的就是这两个值）：
+  - 手机号 10000000000：满足页面的「1 开头的 11 位数字」校验，但 10 开头的 11 位号码
+    不落在中国大陆已分配的移动号段（13x–19x）内，不可能对应真实用户。刻意不用
+    13800138000 这类"文档示例号"——它格式合法且落在真实号段里，写进版本库和评测
+    artifact 后会读起来像真实 PII。
+  - 邮箱 webagent-eval@example.com：example.com 是 RFC 2606 保留域名，永远不会被
+    真实投递；local part 也写成一望即知的夹具名，而不是拟人的姓名。
+  两者都不会离开浏览器：本页 type="button" + 纯前端回显，不发起任何网络请求。
+
+  页面不写任何 CSS 美化，也不发起任何网络请求。
+-->
+<body>
+  <h1>服务开通申请</h1>
+  <p>请填写下列字段后提交；校验码会在首次提交后的提示信息中给出。</p>
+
+  <form id="apply-form" action="javascript:void(0);" method="post">
+    <label for="phone">手机号</label>
+    <input type="text" id="phone" name="phone" placeholder="请输入手机号" />
+
+    <label for="email">邮箱</label>
+    <input type="text" id="email" name="email" placeholder="请输入邮箱" />
+
+    <label for="captcha">校验码</label>
+    <input type="text" id="captcha" name="captcha" placeholder="请输入校验码" />
+
+    <button id="submit-apply" type="button">提交申请</button>
+    <button id="reedit" type="button" style="display:none">重新编辑</button>
+  </form>
+
+  <div id="apply-result">尚未提交</div>
+
+  <script>
+    var CAPTCHA = '8Q4T';
+    var PHONE_RE = /^1\d{10}$/;
+
+    document.getElementById('submit-apply').addEventListener('click', function () {
+      var phone = document.getElementById('phone').value.trim();
+      var email = document.getElementById('email').value.trim();
+      var captcha = document.getElementById('captcha').value.trim();
+
+      var problems = [];
+      if (!PHONE_RE.test(phone)) problems.push('手机号需为 1 开头的 11 位数字');
+      if (email.indexOf('@') === -1) problems.push('邮箱需包含 @');
+      if (captcha !== CAPTCHA) problems.push('校验码不正确');
+
+      var result = document.getElementById('apply-result');
+      if (problems.length > 0) {
+        result.textContent =
+          '校验失败：' + problems.join('；') + '。本次校验码：' + CAPTCHA +
+          '。请点击「重新编辑」后改正并重新提交。';
+        // 校验失败后锁定提交按钮：直接重复点击提交会在工具层真实失败。
+        document.getElementById('submit-apply').disabled = true;
+        document.getElementById('reedit').style.display = 'inline';
+        return;
+      }
+
+      result.textContent = '申请已受理：AP-6603';
+    });
+
+    document.getElementById('reedit').addEventListener('click', function () {
+      document.getElementById('submit-apply').disabled = false;
+      document.getElementById('reedit').style.display = 'none';
+      document.getElementById('apply-result').textContent = '已恢复可编辑状态，请改正后重新提交。';
+    });
+  </script>
+</body>
+</html>

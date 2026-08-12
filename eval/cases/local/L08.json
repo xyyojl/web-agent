@@ -17,5 +17,8 @@
     {"text": "关于 Anthropic", "href": "https://www.anthropic.com"}
   ],
   "verify_mode": "json_schema",
-  "difficulty": "high"
+  "difficulty": "high",
+  "level": "L1",
+  "capability": "抽取",
+  "expected_failure_mode": "可能只抽取链接文字而漏掉 href，或链接数量凑不满 10 条。"
 }

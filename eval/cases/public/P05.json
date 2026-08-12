@@ -6,5 +6,8 @@
   "url": "https://docs.python.org/3/library/asyncio.html",
   "expected_output": "asyncio — Asynchronous I/O",
   "verify_mode": "exact",
-  "difficulty": "low"
+  "difficulty": "low",
+  "level": "L1",
+  "capability": "感知",
+  "expected_failure_mode": "可能把面包屑或副标题当成 H1，或在标题之外附加解释文字。"
 }

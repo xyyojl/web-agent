@@ -9,5 +9,8 @@
     "date": "Jun 29, 2026"
   },
   "verify_mode": "json_schema",
-  "difficulty": "medium"
+  "difficulty": "medium",
+  "level": "L1",
+  "capability": "抽取",
+  "expected_failure_mode": "playwright 发布新版后版本号与发布日期基准会漂移，需要同步更新 case 基准。"
 }
