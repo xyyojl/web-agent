@@ -56,6 +56,7 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     compute_metrics,
     load_cases,
     redact_outcome_failure_fields,
+    render_group_tables,
     resolve_suites,
     run_one_case,
     select_cases,
@@ -118,8 +119,18 @@ def _render_summary_md(
     lines.append(header)
     lines.append(divider)
     for metric in _METRIC_ORDER:
+        # stable_pass_rate 只在多轮运行时存在，单跑时整行不出现。
+        if not all(metric in suite_metrics[s] for s in suites_present):
+            continue
         row_values = " | ".join(suite_metrics[s][metric] for s in suites_present)
         lines.append(f"| {metric} | {row_values} |")
+
+    for suite in suites_present:
+        group_lines = render_group_tables(all_outcomes[suite])
+        if group_lines:
+            lines.append("")
+            lines.append(f"### {_SUITE_LABELS[suite]}")
+            lines.extend(group_lines)
 
     lines.append("")
     lines.append("## 失败任务")
@@ -206,45 +217,59 @@ async def _enforce_domain_politeness(url: str) -> None:
 
 
 async def _run_suite(
-    suite: str, config: AgentConfig, cases: list[EvalCase] | None = None
+    suite: str,
+    config: AgentConfig,
+    cases: list[EvalCase] | None = None,
+    run_count: int = 1,
 ) -> list[CaseOutcome]:
-    """运行一个 suite 的 case。
+    """运行一个 suite 的 case，返回"一次运行一条记录"的扁平列表。
 
     cases 缺省为 None 时跑该 suite 下全部 case；调用方也可以传入已经按
     --cases / --level 过滤好的子集，此时 robots.txt 检查、域名礼貌性间隔、
     case_delay 这些约束仍然照常生效——过滤只决定跑哪些，不改变怎么跑。
+
+    run_count > 1 时按**轮次**外层循环（跑完整套再跑第二轮），而不是同一条
+    case 连跑 n 次。理由是把时段性噪声（模型服务抖动、外网波动）摊到所有
+    case 上，而不是集中砸在某一条身上——后者会让"这条 case 不稳定"和
+    "跑它的那三分钟不稳定"变得无法区分。run_ablation.py 的多轮实现同理。
     """
     if cases is None:
         cases = load_cases(CASE_DIRS[suite])
     outcomes: list[CaseOutcome] = []
-    for idx, case in enumerate(cases):
-        case_id = case.get("id", "?")
+    for run_idx in range(1, run_count + 1):
+        if run_count > 1:
+            logger.info("suite=%s 第 %d/%d 轮开始", suite, run_idx, run_count)
+        for idx, case in enumerate(cases):
+            case_id = case.get("id", "?")
 
-        # [R3-5] public suite 礼貌性约束：robots.txt 检查 + 域名间隔
-        if suite == "public":
-            url = case.get("url", "")
-            if url and not _check_robots_txt(url):
-                logger.warning("case %s 的 URL 被 robots.txt 禁止，跳过: %s", case_id, url)
-                outcome = CaseOutcome(case=case)
-                outcome.crash_reason = "robots_txt_disallowed"
-                outcomes.append(outcome)
-                continue
-            if url:
-                await _enforce_domain_politeness(url)
+            # [R3-5] public suite 礼貌性约束：robots.txt 检查 + 域名间隔
+            if suite == "public":
+                url = case.get("url", "")
+                if url and not _check_robots_txt(url):
+                    logger.warning("case %s 的 URL 被 robots.txt 禁止，跳过: %s", case_id, url)
+                    outcome = CaseOutcome(case=case, run_index=run_idx)
+                    outcome.crash_reason = "robots_txt_disallowed"
+                    outcomes.append(outcome)
+                    continue
+                if url:
+                    await _enforce_domain_politeness(url)
 
-        logger.info("开始运行 case %s", case_id)
-        outcome = await run_one_case(case, config)
-        _log_case_completion(outcome)
-        outcomes.append(outcome)
-        # 免费模型 RPM 较低，case 之间主动等待可避免触发 429。
-        # 付费模型保持默认 case_delay=0，此分支不会执行。
-        is_last = idx == len(cases) - 1
-        if config.case_delay > 0 and not is_last:
-            logger.info(
-                "case_delay=%.0fs：等待 %.0f 秒后运行下一个 case（可通过 WEBAGENT_CASE_DELAY=0 关闭）",
-                config.case_delay, config.case_delay,
-            )
-            await asyncio.sleep(config.case_delay)
+            logger.info("开始运行 case %s", case_id)
+            outcome = await run_one_case(case, config)
+            outcome.run_index = run_idx
+            _log_case_completion(outcome)
+            outcomes.append(outcome)
+            # 免费模型 RPM 较低，case 之间主动等待可避免触发 429。
+            # 付费模型保持默认 case_delay=0，此分支不会执行。
+            # 轮次之间同样要等——跨轮的第一条 case 紧跟着上一轮最后一条，
+            # 对限流来说和普通的相邻 case 没有区别。
+            is_last = run_idx == run_count and idx == len(cases) - 1
+            if config.case_delay > 0 and not is_last:
+                logger.info(
+                    "case_delay=%.0fs：等待 %.0f 秒后运行下一个 case（可通过 WEBAGENT_CASE_DELAY=0 关闭）",
+                    config.case_delay, config.case_delay,
+                )
+                await asyncio.sleep(config.case_delay)
     return outcomes
 
 
@@ -268,11 +293,15 @@ async def main_async(
     artifact_dir: str | None = None,
     archive_case_ids: list[str] | None = None,
     levels: list[str] | None = None,
+    run_count: int = 1,
 ) -> None:
     """跑一次批量评测。
 
     case_arg 是逗号分隔的 case id 列表（如 "L18,L19"），缺省表示不按 id 过滤；
     levels 是要跑的分级（如 ["L2"]），缺省表示不按分级过滤。两者是与关系。
+
+    run_count 是每条 case 的运行次数（默认 1）。>1 时 task_success_rate 的
+    分母变成 run 数，并额外产出 stable_pass_rate（分母是 case 数）。
     """
     if artifact_dir and not _is_valid_artifact_dir(artifact_dir):
         raise ValueError(
@@ -317,7 +346,7 @@ async def main_async(
             suite_cases = [c for c in load_cases(CASE_DIRS[suite]) if c.get("id") in suite_ids]
             if not suite_cases:
                 continue
-        outcomes = await _run_suite(suite, config, suite_cases)
+        outcomes = await _run_suite(suite, config, suite_cases, run_count=run_count)
         if not outcomes:
             logger.warning("suite=%s 没有可运行的 case，已跳过该 suite 的汇总", suite)
             continue
@@ -378,6 +407,13 @@ def main() -> None:
         help="只跑指定分级的 case，逗号分隔（如 L2 或 L2,L3）；可与 --cases 叠加（与关系）",
     )
     parser.add_argument(
+        "--run-count",
+        type=int,
+        default=1,
+        help="每条 case 运行几次（默认 1）。>1 时 task_success_rate 按 run 计，"
+             "并额外产出 stable_pass_rate（每一轮都通过的 case 占比）",
+    )
+    parser.add_argument(
         "--artifact-dir",
         default=None,
         type=_artifact_dir_argument,
@@ -389,6 +425,9 @@ def main() -> None:
         help="逗号分隔的 case ID 列表，归档指定 case 的 trace（仅在 --artifact-dir 有效时生效）",
     )
     args = parser.parse_args()
+
+    if args.run_count < 1:
+        parser.error(f"--run-count 必须 >= 1，收到: {args.run_count}")
 
     # --case 是 --cases 的历史别名。两个都给且不一致时直接报错，不猜用户想要哪个。
     if args.case and args.cases and args.case != args.cases:
@@ -418,6 +457,7 @@ def main() -> None:
         artifact_dir=args.artifact_dir,
         archive_case_ids=archive_case_ids,
         levels=levels,
+        run_count=args.run_count,
     ))
 
 

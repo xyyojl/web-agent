@@ -26,7 +26,9 @@ from eval.eval_core import (
     _task_success_counts,
     build_provenance,
     build_results_json,
+    compute_group_metrics,
     compute_metrics,
+    render_group_tables,
     compute_raw_metrics,
     load_cases,
     outcome_sensitive_values,
@@ -73,8 +75,9 @@ def _agent_result(**overrides) -> AgentResult:
     return base
 
 
-def _outcome(*, case=None, agent_result=None, verify_success=True, steps_records=None, crash=None):
-    outcome = CaseOutcome(case=case or _case())
+def _outcome(*, case=None, agent_result=None, verify_success=True, steps_records=None,
+             crash=None, run_index=1):
+    outcome = CaseOutcome(case=case or _case(), run_index=run_index)
     outcome.crash_reason = crash
     if agent_result is not None:
         outcome.agent_result = agent_result
@@ -709,6 +712,98 @@ def test_compute_raw_metrics_none_when_no_cases():
     assert raw["task_success_rate"] is None
     assert raw["avg_steps"] is None
     assert raw["step_success_rate"] is None
+
+
+# ---------- 分层指标 / 多轮运行 ----------
+
+
+def _run(case_id, level, capability, ok, run_index, fail_reason=None):
+    """构造一次运行的 outcome，供分层与多轮指标的用例复用。"""
+    return _outcome(
+        case=_case(id=case_id, level=level, capability=capability),
+        agent_result=_agent_result(task_id=case_id, success=ok, fail_reason=fail_reason),
+        verify_success=ok,
+        run_index=run_index,
+    )
+
+
+def test_single_run_omits_stable_pass_rate():
+    """单跑时 stable_pass_rate 与 task_success_rate 等价，不应出现在报告里。"""
+    metrics = compute_metrics([_run("L01", "L1", "感知", True, 1)])
+    assert "stable_pass_rate" not in metrics
+
+
+def test_stable_pass_rate_separates_intermittent_from_stable_failure():
+    """0/3 的稳定失败和 2/3 的间歇失败，在 task_success_rate 上无法区分。"""
+    outcomes = [
+        *[_run("L01", "L1", "感知", True, r) for r in (1, 2, 3)],
+        *[_run("L22", "L2", "执行", r != 2, r) for r in (1, 2, 3)],
+        *[_run("L18", "L3", "执行", False, r) for r in (1, 2, 3)],
+    ]
+    metrics = compute_metrics(outcomes)
+    # 按 run 计：9 次里过了 5 次；按 case 计：3 条里只有 1 条是每轮都过的。
+    assert metrics["task_success_rate"] == "5/9"
+    assert metrics["stable_pass_rate"] == "1/3"
+
+
+def test_duplicate_case_ids_without_run_index_are_not_multi_run():
+    """同一 case id 出现多次但 run_index 都是 1 时，不得被当成多轮运行。
+
+    判据必须是 runner 显式写入的 run_index，否则 mock 掉 run_one_case、
+    让所有 case 返回同一个 outcome 的测试会被误判成"跑了 N 轮"。
+    """
+    outcomes = [_run("L01", "L1", "感知", True, 1) for _ in range(3)]
+    assert "stable_pass_rate" not in compute_metrics(outcomes)
+
+
+def test_group_metrics_infra_errors_excluded_per_level():
+    """基础设施故障的排除口径在每一层单独生效，且排除条数就地标出。"""
+    outcomes = [
+        _run("L01", "L1", "感知", True, 1),
+        _run("L13", "L3", "感知", False, 1, fail_reason="llm_error: 连续失败 3 次"),
+        _run("L18", "L3", "执行", False, 1),
+    ]
+    rows = {row["level"]: row for row in compute_group_metrics(outcomes, "level", ("L1", "L2", "L3"))}
+    assert rows["L1"]["task_success_rate"] == "1/1（100%）"
+    # L3 有两次运行，其中一次是 infra 故障：分母只剩 1，但 run 数仍如实显示 2。
+    assert rows["L3"]["task_success_rate"] == "0/1（0%）（基础设施故障 1 条未计分）"
+    assert rows["L3"]["run_count"] == "2"
+    assert rows["L3"]["case_count"] == "2"
+
+
+def test_group_metrics_skip_empty_groups():
+    """一条都没跑到的层直接不出现，而不是渲染成 0/0 的空行。"""
+    rows = compute_group_metrics(
+        [_run("L01", "L1", "感知", True, 1)], "level", ("L1", "L2", "L3")
+    )
+    assert [row["level"] for row in rows] == ["L1"]
+
+
+def test_group_metrics_all_infra_group_keeps_zero_denominator():
+    """某一层全是基础设施故障时不能崩，也不能假装它通过了。"""
+    rows = compute_group_metrics(
+        [_run("L13", "L3", "感知", False, 1, fail_reason="open_failed: timeout")],
+        "level", ("L1", "L2", "L3"),
+    )
+    assert rows[0]["task_success_rate"] == "0/0（基础设施故障 1 条未计分）"
+
+
+def test_group_table_skipped_when_single_group():
+    """只有一个 level 的 suite（public 全是 L1）不渲染分层表——一行不成曲线。"""
+    assert render_group_tables([_run("P01", "L1", "感知", True, 1)]) == []
+
+
+def test_level_rows_sum_to_total_metrics():
+    """分层数字必须加得回总表，否则两套口径就已经漂移了。"""
+    outcomes = [
+        *[_run("L01", "L1", "感知", True, r) for r in (1, 2, 3)],
+        *[_run("L22", "L2", "执行", r != 2, r) for r in (1, 2, 3)],
+        *[_run("L18", "L3", "执行", False, r) for r in (1, 2, 3)],
+    ]
+    rows = compute_group_metrics(outcomes, "level", ("L1", "L2", "L3"))
+    numerators = sum(int(row["task_success_rate"].split("/")[0]) for row in rows)
+    runs = sum(int(row["run_count"]) for row in rows)
+    assert f"{numerators}/{runs}" == compute_metrics(outcomes)["task_success_rate"]
 
 
 # ---------- DS-R3: Artifact 序列化 ----------

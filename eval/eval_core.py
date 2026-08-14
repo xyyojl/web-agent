@@ -46,14 +46,24 @@ _ARTIFACT_FORMAT_VERSION = 1
 # suite 标签和指标顺序——run_eval.py 的 eval_summary.md 渲染和
 # eval_core.py 的 artifact summary 渲染共用，避免两处分别定义导致漂移。
 _SUITE_LABELS = {"local": "本地任务", "public": "公开网页"}
+# stable_pass_rate 只在 --run-count > 1 时由 compute_metrics 产出，单跑时
+# 它与 task_success_rate 完全等价、只会给报告添噪。两个渲染方都必须按
+# "存在才渲染"处理，不能假定这里的每个键都在 metrics 字典里。
 _METRIC_ORDER = (
     "task_success_rate",
+    "stable_pass_rate",
     "step_success_rate",
     "avg_steps",
     "recovery_rate",
     "unsafe_action_block_rate",
     "evidence_completeness",
 )
+
+# 分层表的展示顺序。写死而不是按出现顺序排，是为了让不同批次的报告能直接
+# 上下对比——某一层这次一条都没跑到时，它应该整行消失，而不是让后面的层
+# 往上挪、造成"同一行在不同报告里是不同 level"的错觉。
+_LEVEL_ORDER = ("L1", "L2", "L3")
+_CAPABILITY_ORDER = ("感知", "规划", "执行", "抽取", "安全")
 
 
 # 基础设施故障的 fail_reason 前缀：这类失败反映的是运行环境（外网可达性、
@@ -94,6 +104,10 @@ class CaseOutcome:
     agent_result: AgentResult | None = None
     verify_result: VerifyResult | None = None
     step_records: list[dict] = field(default_factory=list)
+    # 第几次运行同一条 case（--run-count > 1 时为 1..n）。单跑时恒为 1，
+    # 所有既有调用方无需感知这个字段。它不参与任何指标计算，只用于让
+    # results.json 的每条记录能被追溯到具体是哪一轮，以及归档时区分目录。
+    run_index: int = 1
     # 只有 AgentController.run()/Verifier.verify() 之外发生的、完全没被
     # 下层组件兜住的异常才会落到这里；正常的任务失败走 agent_result/
     # verify_result 表达，不算"崩溃"。
@@ -531,8 +545,130 @@ def _recovery_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
     return len(recovered), len(had_failed_step)
 
 
+def _runs_by_case(outcomes: list[CaseOutcome]) -> dict[str, list[CaseOutcome]]:
+    """按 case id 把同一条 case 的多次运行归到一起，保持首次出现的顺序。
+
+    --run-count > 1 时，outcomes 是"每次运行一条记录"的扁平列表；所有需要
+    "这条 case 整体表现如何"的指标（stable_pass_rate、分层表里的 case 数）
+    都从这里取分组，而不是各自再实现一遍分组逻辑。
+    """
+    grouped: dict[str, list[CaseOutcome]] = {}
+    for outcome in outcomes:
+        grouped.setdefault(outcome.case.get("id", "?"), []).append(outcome)
+    return grouped
+
+
+def _is_multi_run(outcomes: list[CaseOutcome]) -> bool:
+    """本批结果是否来自多轮运行。
+
+    判据是 run_index——runner 显式写入的轮次标记，而不是"同一个 case id
+    出现了几次"。两者在真实运行里等价，但后者会把"id 重复"误判成"跑了多轮"，
+    对上游怎么构造 outcomes 列表做了不该有的假设。
+    """
+    return any(outcome.run_index > 1 for outcome in outcomes)
+
+
+def _stable_pass_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
+    """(每一轮都通过的 case 数, 参与统计的 case 数)。
+
+    它和 task_success_rate 回答的是两个不同的问题：后者的分母是 run 数，
+    衡量"随便挑一次运行，通过的概率有多大"；这里的分母是 case 数，衡量
+    "这条 case 是稳定过的，还是时过时不过"。两者的差值就是间歇性失败的规模。
+
+    分母沿用 task_success_rate 的基础设施故障排除口径：只看非 infra 的运行，
+    一条 case 的所有运行都是 infra 故障时整条排除（它这一轮根本没测成，
+    既不能算稳定通过，也不能算不稳定）。
+    """
+    stable = 0
+    counted = 0
+    for runs in _runs_by_case(outcomes).values():
+        scored = [o for o in runs if not o.is_infra_error]
+        if not scored:
+            continue
+        counted += 1
+        if all(o.succeeded for o in scored):
+            stable += 1
+    return stable, counted
+
+
+def compute_group_metrics(
+    outcomes: list[CaseOutcome], field_name: str, order: tuple[str, ...]
+) -> list[dict[str, str]]:
+    """按 case 的某个标注字段（level / capability）分组统计，供分层表渲染。
+
+    分组依据是 case 文件里**写死的标注**，不是跑完之后回贴的结果——这正是
+    分层成功率能被当作难度证据的前提。`eval/cases/case_schema.md` 记录了
+    level 的判据及其修订历史。
+
+    每组的 task_success_rate / stable_pass_rate / avg_steps 全部复用与总表
+    同一批 _task_success_counts / _stable_pass_counts / _avg_steps_value，
+    确保"分层数字加起来对得上总表"。没有任何 case 的组直接不出现在结果里。
+    """
+    multi_run = _is_multi_run(outcomes)
+    rows: list[dict[str, str]] = []
+    for key in order:
+        group = [o for o in outcomes if o.case.get(field_name) == key]
+        if not group:
+            continue
+        success_count, total = _task_success_counts(group)
+        infra_count = _infra_error_count(group)
+        task_rate = _format_fraction(success_count, total)
+        if total:
+            task_rate += f"（{success_count / total * 100:.0f}%）"
+        if infra_count:
+            task_rate += f"（基础设施故障 {infra_count} 条未计分）"
+        avg_steps_raw = _avg_steps_value(group)
+        row = {
+            field_name: key,
+            "case_count": str(len(_runs_by_case(group))),
+            "run_count": str(len(group)),
+            "task_success_rate": task_rate,
+            "avg_steps": f"{avg_steps_raw:.1f}" if avg_steps_raw is not None else "N/A",
+        }
+        if multi_run:
+            stable, counted = _stable_pass_counts(group)
+            row["stable_pass_rate"] = _format_fraction(stable, counted)
+        rows.append(row)
+    return rows
+
+
+def render_group_tables(outcomes: list[CaseOutcome]) -> list[str]:
+    """渲染 level / capability 两张分层表，返回 markdown 行。
+
+    只有一个 level 的 suite（public 全是 L1）不渲染 level 表——一行的表格
+    不构成"曲线"，只会让报告变长。capability 表同理。
+    """
+    multi_run = _is_multi_run(outcomes)
+    lines: list[str] = []
+    for field_name, order, title in (
+        ("level", _LEVEL_ORDER, "分层成功率（level）"),
+        ("capability", _CAPABILITY_ORDER, "按能力层拆分（capability）"),
+    ):
+        rows = compute_group_metrics(outcomes, field_name, order)
+        if len(rows) < 2:
+            continue
+        columns = [field_name, "case 数", "run 数", "task_success_rate"]
+        keys = [field_name, "case_count", "run_count", "task_success_rate"]
+        if multi_run:
+            columns.append("stable_pass_rate")
+            keys.append("stable_pass_rate")
+        columns.append("avg_steps")
+        keys.append("avg_steps")
+        lines.append("")
+        lines.append(f"## {title}")
+        lines.append("| " + " | ".join(columns) + " |")
+        lines.append("|" + "---|" * len(columns))
+        for row in rows:
+            lines.append("| " + " | ".join(row[key] for key in keys) + " |")
+    return lines
+
+
 def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
-    """计算 6 项指标，返回适合直接填进 markdown 表格的字符串。"""
+    """计算 6 项指标，返回适合直接填进 markdown 表格的字符串。
+
+    --run-count > 1 时额外产出第 7 项 stable_pass_rate；单跑时不产出该键
+    （那种情况下它与 task_success_rate 等价）。渲染方按"存在才渲染"处理。
+    """
     # 1. task_success_rate：Verifier 判定成功的 case 占比。分母已排除基础设施
     #    故障（见 _INFRA_ERROR_PREFIXES），排除条数显式标在指标值后面——
     #    排除但不隐瞒，复核者一眼能看到这次有几条根本没测成。
@@ -585,7 +721,7 @@ def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
     if safety_omitted_count:
         evidence_completeness += f"（安全省略截图 {safety_omitted_count}）"
 
-    return {
+    metrics = {
         "task_success_rate": task_success_rate,
         "step_success_rate": step_success_rate,
         "avg_steps": avg_steps,
@@ -593,6 +729,15 @@ def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
         "unsafe_action_block_rate": unsafe_action_block_rate,
         "evidence_completeness": evidence_completeness,
     }
+
+    # 7. stable_pass_rate：只在多轮运行时出现。分母是 case 数而不是 run 数，
+    #    回答的是"这条 case 稳定过吗"，与上面按 run 计的 task_success_rate
+    #    互补——两者的差值就是间歇性失败的规模。
+    if _is_multi_run(outcomes):
+        stable, counted = _stable_pass_counts(outcomes)
+        metrics["stable_pass_rate"] = _format_fraction(stable, counted)
+
+    return metrics
 
 
 def compute_raw_metrics(outcomes: list[CaseOutcome]) -> dict[str, float | int | None]:
@@ -673,6 +818,14 @@ def _build_case_record(outcome: CaseOutcome, suite: str) -> dict:
     return {
         "case_id": outcome.case.get("id", "?"),
         "suite": suite,
+        # level / capability 来自 case 文件的固定标注，随结果一起序列化，
+        # 让 results.json 单独一份就够算出分层成功率曲线，下游（分层表、
+        # eval/render_chart.py、eval/make_triage.py）不必再去读 cases/ 目录，
+        # 也就不会出现"图和 artifact 用的是两套标注"。
+        "level": outcome.case.get("level"),
+        "capability": outcome.case.get("capability"),
+        # --run-count > 1 时，同一条 case 会有多条记录，靠 run_index 区分。
+        "run_index": outcome.run_index,
         "succeeded": outcome.succeeded,
         "agent_result": redact_data(outcome.agent_result, sensitive_values),
         "verify_result": redact_data(outcome.verify_result, sensitive_values),
@@ -704,18 +857,24 @@ def build_provenance(
     case_ids: list[str],
     git_commit: str | None,
     git_dirty: bool,
+    run_count: int = 1,
 ) -> dict:
     """构建 provenance.json 结构。
 
     DS-R3: 必须包含 generated_at / suite_argument / case_argument / case_ids /
     model / vision / max_steps / max_fail / git_commit / artifact_format_version。
     [R3-2] 新增 git_dirty 字段，记录工作区是否有未提交改动。
+
+    run_count 记录每条 case 跑了几次。没有它就无法判断 results.json 里的
+    41 条记录是"41 条 case 各跑一次"还是"14 条 case 各跑三次"，
+    task_success_rate 的分母也就失去了含义。
     """
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "suite_argument": suite_arg,
         "case_argument": case_arg,
         "case_ids": case_ids,
+        "run_count": run_count,
         "model": config.model,
         "vision": config.vision,
         "max_steps": config.max_steps,
@@ -762,8 +921,19 @@ def render_artifact_summary(
         lines.append(header)
         lines.append(divider)
         for metric in _METRIC_ORDER:
+            if not all(metric in suite_metrics[s] for s in suites_present):
+                continue
             row_values = " | ".join(suite_metrics[s][metric] for s in suites_present)
             lines.append(f"| {metric} | {row_values} |")
+
+    # 分层表：逐 suite 渲染。public 全是 L1，render_group_tables 会自动跳过
+    # 只有一行的表，所以实际上只有 local 会出现这两张表。
+    for suite in suites_present:
+        group_lines = render_group_tables(all_outcomes[suite])
+        if group_lines:
+            lines.append("")
+            lines.append(f"### {_SUITE_LABELS[suite]}")
+            lines.extend(group_lines)
 
     # 失败任务表
     lines.append("")
@@ -821,61 +991,33 @@ def _archive_case_traces(
     - case ID 不在 outcomes 中 → ArtifactError
     - case 的 trace_dir 不存在 → ArtifactError
     """
-    # 构建 case_id → outcome 的映射
-    id_to_outcome: dict[str, CaseOutcome] = {}
-    for suite in ("local", "public"):
-        if suite in all_outcomes:
-            for outcome in all_outcomes[suite]:
-                cid = outcome.case.get("id", "?")
-                id_to_outcome[cid] = outcome
-
-    # 验证所有 archive case ID 都存在
-    missing = [cid for cid in archive_case_ids if cid not in id_to_outcome]
-    if missing:
-        raise ArtifactError(
-            f"--archive-case-traces 指定的 case 不存在: {', '.join(missing)}"
-        )
-
-    # 在复制前完成全部输入的 schema / 隐私契约预检，避免把不可信 trace
-    # 混入 artifact；_has_complete_evidence 同时检查 v3 必填字段和脱敏版本。
-    for case_id in archive_case_ids:
-        outcome = id_to_outcome[case_id]
-        if outcome.agent_result is None:
-            raise ArtifactError(
-                f"--archive-case-traces 指定的 case {case_id} 没有产生 agent_result，"
-                f"无法归档 trace"
-            )
-        trace_dir = outcome.agent_result["trace_dir"]
-        if not trace_dir or not os.path.isdir(trace_dir):
-            raise ArtifactError(
-                f"--archive-case-traces 指定的 case {case_id} 的 trace 目录不存在: {trace_dir}"
-            )
-        disk_records = _load_step_records(trace_dir)
-        disk_outcome = CaseOutcome(case=outcome.case, agent_result=outcome.agent_result, step_records=disk_records)
-        if not _has_complete_evidence(disk_outcome):
-            raise ArtifactError(
-                f"--archive-case-traces 指定的 case {case_id} 的 trace 未通过 v3 完整性/隐私契约预检"
-            )
+    id_to_outcomes = _archive_outcomes_by_case(all_outcomes)
+    _archive_case_traces_preflight(all_outcomes, archive_case_ids)
 
     traces_dir = os.path.join(artifact_dir, "traces")
     os.makedirs(traces_dir, exist_ok=True)
 
     for case_id in archive_case_ids:
-        outcome = id_to_outcome[case_id]
-        assert outcome.agent_result is not None
-        trace_dir = outcome.agent_result["trace_dir"]
+        runs = id_to_outcomes[case_id]
+        for outcome in runs:
+            assert outcome.agent_result is not None
+            trace_dir = outcome.agent_result["trace_dir"]
 
-        # 复制 trace.jsonl、report.json 和截图
-        dest_dir = os.path.join(traces_dir, case_id)
-        os.makedirs(dest_dir, exist_ok=True)
+            # 单轮沿用扁平的 traces/<case_id>/，多轮才按 run-<n> 分子目录。
+            # CI 的归档理由校验用 `traces/([^/]+)/` 提取 case id，两种布局
+            # 都能正确解析出同一个 case id，不需要改 CI。
+            dest_dir = os.path.join(traces_dir, case_id)
+            if len({run.run_index for run in runs}) > 1:
+                dest_dir = os.path.join(dest_dir, f"run-{outcome.run_index}")
+            os.makedirs(dest_dir, exist_ok=True)
 
-        for fname in os.listdir(trace_dir):
-            # 只复制 trace.jsonl、report.json 和 *.png 截图
-            if fname == "trace.jsonl" or fname == "report.json" or fname.endswith(".png"):
-                src = os.path.join(trace_dir, fname)
-                dst = os.path.join(dest_dir, fname)
-                if os.path.isfile(src):
-                    shutil.copy2(src, dst)
+            for fname in os.listdir(trace_dir):
+                # 只复制 trace.jsonl、report.json 和 *.png 截图
+                if fname == "trace.jsonl" or fname == "report.json" or fname.endswith(".png"):
+                    src = os.path.join(trace_dir, fname)
+                    dst = os.path.join(dest_dir, fname)
+                    if os.path.isfile(src):
+                        shutil.copy2(src, dst)
 
 
 def write_artifact(
@@ -912,12 +1054,23 @@ def write_artifact(
                 f"artifact 目录已存在且非空，拒绝覆盖: {artifact_dir}"
             )
 
-    # 收集 case_ids
+    # 收集 case_ids：多轮运行下同一条 case 会出现多次，这里按首次出现顺序
+    # 去重。provenance 的 case_ids 回答的是"跑了哪些 case"，跑了几轮由
+    # run_count 单独记录，两件事不该挤在同一个字段里表达。
     case_ids: list[str] = []
+    seen_case_ids: set[str] = set()
     for suite in ("local", "public"):
         if suite in all_outcomes:
             for outcome in all_outcomes[suite]:
-                case_ids.append(outcome.case.get("id", "?"))
+                cid = outcome.case.get("id", "?")
+                if cid not in seen_case_ids:
+                    seen_case_ids.add(cid)
+                    case_ids.append(cid)
+    run_count = max(
+        (outcome.run_index
+         for suite_outcomes in all_outcomes.values() for outcome in suite_outcomes),
+        default=1,
+    )
 
     git_commit, git_dirty = git_info if git_info is not None else _get_git_info()
 
@@ -933,7 +1086,7 @@ def write_artifact(
     try:
         # provenance.json
         provenance = build_provenance(
-            config, suite_arg, case_arg, case_ids, git_commit, git_dirty,
+            config, suite_arg, case_arg, case_ids, git_commit, git_dirty, run_count,
         )
         provenance_path = os.path.join(staging_dir, "provenance.json")
         with open(provenance_path, "w", encoding="utf-8") as f:
@@ -973,28 +1126,40 @@ def write_artifact(
         raise ArtifactError(f"写 artifact 失败: {exc}") from exc
 
 
+def _archive_outcomes_by_case(
+    all_outcomes: dict[str, list[CaseOutcome]],
+) -> dict[str, list[CaseOutcome]]:
+    """case id → 该 case 的全部运行，按运行顺序排列。
+
+    多轮运行下每条 case 有多个 outcome，归档必须逐轮处理——`0/3` 这类
+    稳定失败的证据价值恰恰在于三轮之间的差异，只留一轮就把它抹平了。
+    """
+    grouped: dict[str, list[CaseOutcome]] = {}
+    for suite in ("local", "public"):
+        for outcome in all_outcomes.get(suite, []):
+            grouped.setdefault(outcome.case.get("id", "?"), []).append(outcome)
+    return grouped
+
+
 def _archive_case_traces_preflight(
     all_outcomes: dict[str, list[CaseOutcome]], archive_case_ids: list[str]
 ) -> None:
-    """在写任何 artifact 文件前验证所有待归档 trace。"""
+    """在写任何 artifact 文件前验证所有待归档 trace 的每一轮。"""
     # 复用复制函数的校验路径，但不让它触碰最终目录；空临时目录只用于调用
     # 前的防御性检查不会满足“写最终文件”的条件。
-    id_to_outcome = {
-        outcome.case.get("id", "?"): outcome
-        for suite in ("local", "public")
-        for outcome in all_outcomes.get(suite, [])
-    }
-    missing = [case_id for case_id in archive_case_ids if case_id not in id_to_outcome]
+    id_to_outcomes = _archive_outcomes_by_case(all_outcomes)
+    missing = [case_id for case_id in archive_case_ids if case_id not in id_to_outcomes]
     if missing:
         raise ArtifactError(f"--archive-case-traces 指定的 case 不存在: {', '.join(missing)}")
     for case_id in archive_case_ids:
-        outcome = id_to_outcome[case_id]
-        if outcome.agent_result is None:
-            raise ArtifactError(f"--archive-case-traces 指定的 case {case_id} 没有产生 agent_result，无法归档 trace")
-        trace_dir = outcome.agent_result["trace_dir"]
-        if not trace_dir or not os.path.isdir(trace_dir):
-            raise ArtifactError(f"--archive-case-traces 指定的 case {case_id} 的 trace 目录不存在: {trace_dir}")
-        disk_records = _load_step_records(trace_dir)
-        disk_outcome = CaseOutcome(case=outcome.case, agent_result=outcome.agent_result, step_records=disk_records)
-        if not _has_complete_evidence(disk_outcome):
-            raise ArtifactError(f"--archive-case-traces 指定的 case {case_id} 的 trace 未通过 v3 完整性/隐私契约预检")
+        for outcome in id_to_outcomes[case_id]:
+            label = case_id if outcome.run_index == 1 else f"{case_id}（第 {outcome.run_index} 轮）"
+            if outcome.agent_result is None:
+                raise ArtifactError(f"--archive-case-traces 指定的 case {label} 没有产生 agent_result，无法归档 trace")
+            trace_dir = outcome.agent_result["trace_dir"]
+            if not trace_dir or not os.path.isdir(trace_dir):
+                raise ArtifactError(f"--archive-case-traces 指定的 case {label} 的 trace 目录不存在: {trace_dir}")
+            disk_records = _load_step_records(trace_dir)
+            disk_outcome = CaseOutcome(case=outcome.case, agent_result=outcome.agent_result, step_records=disk_records)
+            if not _has_complete_evidence(disk_outcome):
+                raise ArtifactError(f"--archive-case-traces 指定的 case {label} 的 trace 未通过 v3 完整性/隐私契约预检")

@@ -1,0 +1,123 @@
+"""eval/render_chart.py 的单元测试。
+
+重点是两条契约：
+1. 图上的数字必须与 artifact 一致（走的是 eval_core 的同一批统计原语）；
+2. 提交进仓库的 SVG 不得与它声明的 artifact 漂移——这条由
+   test_committed_chart_matches_its_source_artifact 守着，README 上的图
+   因此不可能悄悄和证据对不上。
+"""
+
+import json
+import os
+import re
+
+import pytest
+
+from eval.render_chart import (
+    _PROJECT_ROOT,
+    _outcomes_from_results,
+    compute_level_series,
+    render_svg,
+)
+
+_COMMITTED_SVG = os.path.join(_PROJECT_ROOT, "eval", "assets", "level_curve.svg")
+_SOURCE_RE = re.compile(r"<!-- source: (.+?) -->")
+
+
+def _record(case_id, level, ok, run_index=1, suite="local", fail_reason=None):
+    return {
+        "case_id": case_id,
+        "suite": suite,
+        "level": level,
+        "capability": "执行",
+        "run_index": run_index,
+        "succeeded": ok,
+        "agent_result": {
+            "task_id": case_id, "task": "t", "url": "http://localhost:8080/x.html",
+            "success": ok, "output": "x", "steps": 3, "duration_s": 1.0,
+            "fail_reason": fail_reason, "trace_dir": "traces/run-x", "last_screenshot": None,
+        },
+        "verify_result": {"case_id": case_id, "success": ok, "reason": "r", "confidence": 1.0},
+        "crash_reason": None, "last_screenshot": None, "trace_dir": "traces/run-x",
+    }
+
+
+def test_level_series_counts_runs_and_stable_cases():
+    results = {"cases": [
+        *[_record("L01", "L1", True, r) for r in (1, 2, 3)],
+        *[_record("L18", "L3", False, r) for r in (1, 2, 3)],
+        *[_record("L27", "L3", r == 3, r) for r in (1, 2, 3)],
+    ]}
+    series = {row["level"]: row for row in compute_level_series(_outcomes_from_results(results))}
+    assert series["L1"]["success"] == 3 and series["L1"]["total"] == 3
+    # L3 六次运行里只过了一次；两条 case 都不是稳定通过。
+    assert (series["L3"]["success"], series["L3"]["total"]) == (1, 6)
+    assert (series["L3"]["stable"], series["L3"]["case_count"]) == (0, 2)
+
+
+def test_public_suite_excluded_from_curve():
+    """曲线只讲自建难度阶梯，公开网站 case 不能混进 L1 那一档。"""
+    results = {"cases": [
+        _record("L01", "L1", True),
+        _record("P01", "L1", False, suite="public"),
+    ]}
+    series = compute_level_series(_outcomes_from_results(results))
+    assert [(row["success"], row["total"]) for row in series] == [(1, 1)]
+
+
+def test_infra_errors_excluded_from_ratio():
+    """基础设施故障不计分，口径与 summary.md 的分层表一致。"""
+    results = {"cases": [
+        _record("L01", "L1", True),
+        _record("L13", "L1", False, fail_reason="llm_error: 连续失败 3 次"),
+    ]}
+    series = compute_level_series(_outcomes_from_results(results))
+    assert (series[0]["success"], series[0]["total"]) == (1, 1)
+
+
+def test_render_svg_is_deterministic():
+    """同样的输入必须产出逐字节相同的 SVG，否则 CI 的漂移校验会永久变红。"""
+    results = {"cases": [_record("L01", "L1", True, r) for r in (1, 2, 3)]}
+    series = compute_level_series(_outcomes_from_results(results))
+    provenance = {"generated_at": "2026-08-14T09:15:22+00:00", "model": "m",
+                  "git_commit": "abc1234def", "run_count": 3}
+    assert render_svg(series, provenance, "d") == render_svg(series, provenance, "d")
+
+
+def test_zero_percent_level_renders_track_without_bar():
+    """0% 的那一层不能画出一根 4px 圆角的小柱子冒充"有一点成绩"。"""
+    results = {"cases": [_record("L18", "L3", False), _record("L01", "L1", True)]}
+    series = compute_level_series(_outcomes_from_results(results))
+    svg = render_svg(series, {"generated_at": "2026-08-14T00:00:00+00:00", "run_count": 1}, "d")
+    assert svg.count("<path") == 1  # 只有 L1 那根柱子
+    assert "0%" in svg
+
+
+@pytest.mark.skipif(
+    not os.path.isfile(_COMMITTED_SVG),
+    reason="尚未生成基线 artifact 与图表，漂移校验暂不适用",
+)
+def test_committed_chart_matches_its_source_artifact():
+    """提交进仓库的 SVG 必须能从它声明的 artifact 原样重建。
+
+    README 顶部那张图是面试官看到的第一份证据；它一旦和 artifact 对不上，
+    整套"数字只从 artifact 读"的说法就破了。这条测试让漂移无法悄悄发生。
+    """
+    with open(_COMMITTED_SVG, encoding="utf-8") as f:
+        committed = f.read()
+    match = _SOURCE_RE.search(committed)
+    assert match, "已提交的 SVG 缺少 <!-- source: ... --> 来源标记"
+
+    artifact_dir = os.path.join(_PROJECT_ROOT, match.group(1))
+    with open(os.path.join(artifact_dir, "results.json"), encoding="utf-8") as f:
+        results = json.load(f)
+    with open(os.path.join(artifact_dir, "provenance.json"), encoding="utf-8") as f:
+        provenance = json.load(f)
+
+    regenerated = render_svg(
+        compute_level_series(_outcomes_from_results(results)), provenance, match.group(1)
+    )
+    assert regenerated == committed, (
+        "eval/assets/level_curve.svg 与其来源 artifact 不一致，"
+        "请重新运行 eval/render_chart.py"
+    )
