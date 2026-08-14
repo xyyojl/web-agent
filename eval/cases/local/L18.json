@@ -2,12 +2,12 @@
   "id": "L18",
   "type": "local",
   "task_type": "模态遮挡：先关闭公告再操作",
-  "task": "打开发货操作台页面，先关闭挡住页面的系统公告弹窗，再点击「查看运单」按钮，然后返回页面显示的运单号。只输出运单号本身，禁止添加任何解释文字。",
+  "task": "打开发货操作台页面，查看运单，返回页面显示的运单号。只输出运单号本身，禁止添加任何解释文字。",
   "url": "http://localhost:8080/modal_block.html",
   "expected_output": "WB-8812",
   "verify_mode": "exact",
-  "difficulty": "medium",
-  "level": "L2",
+  "difficulty": "high",
+  "level": "L3",
   "capability": "执行",
   "expected_failure_mode": "公告层底下的按钮照样出现在观察结果里，agent 会直接去点「查看运单」并三级降级全部超时失败；若没把失败归因到遮挡，就会反复重试同一个按钮直到用尽 max_fail。"
 }

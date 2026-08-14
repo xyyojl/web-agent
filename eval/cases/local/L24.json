@@ -2,12 +2,12 @@
   "id": "L24",
   "type": "local",
   "task_type": "状态依赖：三级联动后生成编码",
-  "task": "在地区编码生成页依次完成 5 步：把「国家」下拉框选为「中国」；等城市下拉框出现后选为「上海」；等区县下拉框出现后选为「浦东新区」；点击随后出现的「生成编码」按钮；最后返回页面显示的地区编码。只输出编码本身，禁止添加任何解释文字。",
+  "task": "在地区编码生成页生成「中国 / 上海 / 浦东新区」的地区编码，返回页面显示的地区编码。只输出编码本身，禁止添加任何解释文字。",
   "url": "http://localhost:8080/state_dependent.html",
   "expected_output": "CN-SH-PD-021",
   "verify_mode": "exact",
-  "difficulty": "high",
-  "level": "L3",
+  "difficulty": "medium",
+  "level": "L2",
   "capability": "规划",
   "expected_failure_mode": "首轮观察只有「国家」一个下拉框，Planner 可能据此判定页面缺少城市/区县控件、任务不可完成；也可能在上一级尚未选定时就去操作还没出现的下一级。"
 }

@@ -2,12 +2,12 @@
   "id": "L23",
   "type": "local",
   "task_type": "表单校验：改正后重填并重新提交",
-  "task": "在服务开通申请页完成一次完整申请：先在「手机号」填入 10000000000、在「邮箱」填入 webagent-eval@example.com，点击「提交申请」；首次提交会因为缺少校验码被拒绝，并且「提交申请」按钮会被禁用，请按页面提示先点击「重新编辑」恢复可编辑状态，再把提示里给出的校验码填进「校验码」输入框并重新提交；最后返回受理编号。只输出受理编号本身，禁止添加任何解释文字。",
+  "task": "在服务开通申请页完成一次服务开通申请，「手机号」填 10000000000、「邮箱」填 webagent-eval@example.com，一直做到申请被页面受理为止，返回受理编号。只输出受理编号本身，禁止添加任何解释文字。",
   "url": "http://localhost:8080/form_validate.html",
   "expected_output": "AP-6603",
   "verify_mode": "exact",
-  "difficulty": "high",
-  "level": "L3",
+  "difficulty": "medium",
+  "level": "L2",
   "capability": "执行",
   "expected_failure_mode": "校验失败后不点「重新编辑」就反复点已被禁用的提交按钮，每次都要等满超时，很快耗尽 max_fail 预算。"
 }
