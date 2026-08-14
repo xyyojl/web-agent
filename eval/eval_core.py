@@ -56,6 +56,21 @@ _METRIC_ORDER = (
 )
 
 
+# 基础设施故障的 fail_reason 前缀：这类失败反映的是运行环境（外网可达性、
+# LLM 服务端可用性），不是 agent 的能力表现，因此不计入 task_success_rate
+# 的分子和分母。
+#
+# 引入这条口径的直接原因：2026-08-13 那次运行里 P02 因 arxiv.org
+# net::ERR_TIMED_OUT 而 open_failed、L13 因 ActionSelector 连续 3 次拿到空
+# response.content 而 llm_error。两条都不是"题太难"，但它们把总体成功率从
+# 86.8% 压到了 82.5%——看起来题变难了，其实只是那一刻网络和模型服务更不稳。
+# 难度评估必须对这种噪声免疫，否则同一套题在不同时段会得出不同的分层结论。
+#
+# 刻意不包含 runner_crash：那是评测框架自身的缺陷，必须暴露出来修掉，
+# 而不是当作可以容忍的环境噪声排除掉。
+_INFRA_ERROR_PREFIXES = ("open_failed:", "llm_error:")
+
+
 class ArtifactError(Exception):
     """DS-R3: artifact 生成过程中的错误（目录已存在、case 不存在等）。
 
@@ -109,6 +124,65 @@ class CaseOutcome:
             return f"verify_failed: {self.verify_result['reason']}"
         return "unknown"
 
+    @property
+    def is_output_constraint_violation(self) -> bool:
+        """失败原因是否为"答案正确、但没按 task 要求只输出答案本身"。
+
+        判据是机械的、不依赖 LLM：`exact` 模式下，基准值是实际输出的真子串。
+        也就是 agent 确实拿到了正确的值，只是外面还裹着别的字。
+
+        为什么要单独标出来：2026-08-13 的三次这类失败（L22/L31/L34）都是同一个
+        机制——页面把目标值和别的数据渲染在同一句话里，agent 整句照搬。对照
+        L19（页面同样是「发货单号：SHIP-2049，仓库：华东仓」，但任务两个值都要）
+        稳定通过，可见这不是笼统的"不听话"，而是"句子里有多个数据、任务只要
+        其中一个时切不出来"。这类失败会随机落在任何 level 的 case 上，若不加
+        区分，分级成功率会被读成网页能力不足，实际是抽取粒度问题。
+
+        **仍然计为失败**：task 明确写了"只输出 X 本身"，L01–L11 带同样约束长期
+        稳过，说明这件事 agent 做得到；标注只改变归因，不改变判定。
+
+        只覆盖 `exact`：`json_schema` 下的"少一个字段""值算错了"是真的答错了
+        （如 L33 缺 total、L21 合计算成 155），不属于这一类，不能混进来。
+        """
+        if self.succeeded or self.is_infra_error:
+            return False
+        if self.case.get("verify_mode") != "exact":
+            return False
+        expected = self.case.get("expected_output")
+        actual = self.agent_result["output"] if self.agent_result else None
+        if not isinstance(expected, str) or not isinstance(actual, str):
+            return False
+        expected, actual = expected.strip(), actual.strip()
+        if not expected:
+            return False
+        return expected in actual and expected != actual
+
+    @property
+    def failure_kind(self) -> str:
+        """失败归类，用于报告分列；成功的 case 返回空串。
+
+        三类互斥，判定顺序即优先级：基础设施故障（根本没测成）→ 输出约束违规
+        （测成了、答案对、格式不对）→ 任务失败（其余，即真的没做对）。
+        """
+        if self.succeeded:
+            return ""
+        if self.is_infra_error:
+            return "基础设施故障"
+        if self.is_output_constraint_violation:
+            return "输出约束违规"
+        return "任务失败"
+
+    @property
+    def is_infra_error(self) -> bool:
+        """本次失败是否属于基础设施故障（见 _INFRA_ERROR_PREFIXES 的说明）。
+
+        成功的 case 一律返回 False：口径只用来把"没测成"从"测了但没通过"
+        里摘出去，不影响任何已经拿到判定结果的 case。
+        """
+        if self.succeeded:
+            return False
+        return self.display_fail_reason.startswith(_INFRA_ERROR_PREFIXES)
+
 
 def outcome_sensitive_values(outcome: CaseOutcome) -> set[str]:
     """收集同一 outcome 的运行期脱敏值，供所有持久化边界共同使用。
@@ -155,6 +229,51 @@ def load_cases(suite_dir: str) -> list[EvalCase]:
                 cases.append(json.load(f))
         except (OSError, json.JSONDecodeError) as exc:
             logger.warning("加载 case 文件失败，已跳过: %s (%s)", path, exc)
+    return cases
+
+
+def resolve_suites(suite_arg: str) -> list[str]:
+    """把 --suite 参数展开成具体的 suite 名列表。"""
+    return ["local", "public"] if suite_arg == "all" else [suite_arg]
+
+
+def select_cases(
+    suite_arg: str,
+    case_ids: list[str] | None = None,
+    levels: list[str] | None = None,
+) -> list[EvalCase]:
+    """加载 suite（可为 all）下的 case，按 case id 和 level 过滤。
+
+    run_eval.py 的 --cases/--level 与 run_ablation.py 的 --cases 共用这一个
+    实现，避免"同一个筛选语义在两个入口分别写一遍、然后慢慢长歪"。
+
+    两个过滤条件是**与**关系：同时给出时，只有既在 id 列表里、level 又匹配的
+    case 会被选中。
+
+    找不到的 case id 只记 warning 不中断——与本模块 load_cases() 里"单个文件
+    解析失败只跳过那一个"的容错方式保持一致。是否因为"一条都没选中"而终止，
+    由调用方决定：批量评测应当终止（跑空还写报告是有害的），消融实验沿用它
+    原有的处理。
+    """
+    cases: list[EvalCase] = []
+    for suite in resolve_suites(suite_arg):
+        cases.extend(load_cases(CASE_DIRS[suite]))
+
+    if case_ids is not None:
+        wanted = set(case_ids)
+        cases = [c for c in cases if c.get("id") in wanted]
+        missing = wanted - {c.get("id") for c in cases}
+        if missing:
+            logger.warning(
+                "以下 case id 未在 suite=%s 中找到，已跳过: %s", suite_arg, sorted(missing)
+            )
+
+    if levels is not None:
+        wanted_levels = set(levels)
+        cases = [c for c in cases if c.get("level") in wanted_levels]
+        if not cases:
+            logger.warning("suite=%s 下没有 level 属于 %s 的 case", suite_arg, sorted(wanted_levels))
+
     return cases
 
 
@@ -343,10 +462,39 @@ def _steps_of(outcome: CaseOutcome) -> int:
 
 
 def _task_success_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
-    """(判定成功的 case 数, 总 case 数)。compute_metrics 和 compute_raw_metrics 共用，
-    避免 task_success_rate 的统计口径在两处分别实现、逐渐漂移。
+    """(判定成功的 case 数, 实际参与评分的 case 数)。compute_metrics 和
+    compute_raw_metrics 共用，避免 task_success_rate 的统计口径在两处分别
+    实现、逐渐漂移。
+
+    分母排除 is_infra_error 的 case：它们没测成，既不算通过也不算失败。
+    排除掉的条数由 _infra_error_count() 单独报出，不会被静默吞掉。
     """
-    return sum(1 for o in outcomes if o.succeeded), len(outcomes)
+    scored = [o for o in outcomes if not o.is_infra_error]
+    return sum(1 for o in scored if o.succeeded), len(scored)
+
+
+def _infra_error_count(outcomes: list[CaseOutcome]) -> int:
+    """因基础设施故障而未能计分的 case 数。"""
+    return sum(1 for o in outcomes if o.is_infra_error)
+
+
+def _output_constraint_note(violation_ids: list[str]) -> list[str]:
+    """失败任务表下方的「输出约束违规」说明行；没有这类失败时返回空列表。
+
+    run_eval.py 的 eval_summary.md 与 eval_core.py 的 artifact summary 共用，
+    避免同一段说明在两处分别写、然后措辞长歪。
+    """
+    if not violation_ids:
+        return []
+    return [
+        "",
+        f"> **输出约束违规 {len(violation_ids)} 条**：{'、'.join(violation_ids)}。"
+        "这些 case 的基准值确实出现在 agent 的输出里，只是外面还裹着别的字——"
+        "答案是对的，格式不合 task 要求。它们仍然计为失败（task 明确写了"
+        "「只输出 X 本身」），单独标出只是为了避免把这类失败误读成网页操作能力不足。"
+        "常见触发条件是页面把目标值和其他数据渲染在同一句话里，参见 "
+        "`eval/cases/l2_l3_design.md` 第 15 组失败模式。",
+    ]
 
 
 def _step_success_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
@@ -385,9 +533,14 @@ def _recovery_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
 
 def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
     """计算 6 项指标，返回适合直接填进 markdown 表格的字符串。"""
-    # 1. task_success_rate：Verifier 判定成功的 case 占比
+    # 1. task_success_rate：Verifier 判定成功的 case 占比。分母已排除基础设施
+    #    故障（见 _INFRA_ERROR_PREFIXES），排除条数显式标在指标值后面——
+    #    排除但不隐瞒，复核者一眼能看到这次有几条根本没测成。
     success_count, total = _task_success_counts(outcomes)
     task_success_rate = _format_fraction(success_count, total)
+    infra_error_count = _infra_error_count(outcomes)
+    if infra_error_count:
+        task_success_rate += f"（基础设施故障 {infra_error_count} 条未计分）"
 
     # 2. step_success_rate：跨所有 case 汇总每一步 ToolResult.success 的占比
     step_success_count, step_total = _step_success_counts(outcomes)
@@ -426,7 +579,9 @@ def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
         for record in outcome.step_records
         if _is_safety_screenshot_omission(record)
     )
-    evidence_completeness = _format_fraction(evidence_count, total)
+    # 证据完整性的分母是全部 case，不跟着 task_success_rate 排除基础设施故障：
+    # 一条因网络超时而没跑起来的 case 同样没有证据，这件事必须留在证据口径里。
+    evidence_completeness = _format_fraction(evidence_count, len(outcomes))
     if safety_omitted_count:
         evidence_completeness += f"（安全省略截图 {safety_omitted_count}）"
 
@@ -453,6 +608,7 @@ def compute_raw_metrics(outcomes: list[CaseOutcome]) -> dict[str, float | int | 
     return {
         "success_count": success_count,
         "total": total,
+        "infra_error_count": _infra_error_count(outcomes),
         "task_success_rate": (success_count / total) if total else None,
         "avg_steps": _avg_steps_value(outcomes),
         "step_success_count": step_success_count,
@@ -612,19 +768,27 @@ def render_artifact_summary(
     # 失败任务表
     lines.append("")
     lines.append("## 失败任务")
-    lines.append("| Case ID | 任务 | fail_reason | 最后截图 |")
-    lines.append("|---------|------|-------------|---------|")
+    lines.append("| Case ID | 计分 | 失败类型 | 任务 | fail_reason | 最后截图 |")
+    lines.append("|---------|------|---------|------|-------------|---------|")
     failed_rows = []
+    violation_ids: list[str] = []
     for suite in suites_present:
         for outcome in all_outcomes[suite]:
             if outcome.succeeded:
                 continue
             case_id = outcome.case.get("id", "?")
             task, fail_reason = redact_outcome_failure_fields(outcome)
+            # 基础设施故障仍然逐条列出，只是标明它没进 task_success_rate 的
+            # 分母——排除是为了让难度结论稳定，不是为了让失败从报告里消失。
+            scored = "否" if outcome.is_infra_error else "是"
+            if outcome.is_output_constraint_violation:
+                violation_ids.append(case_id)
             failed_rows.append(
-                f"| {case_id} | {task} | {fail_reason} | {outcome.last_screenshot} |"
+                f"| {case_id} | {scored} | {outcome.failure_kind} | {task} "
+                f"| {fail_reason} | {outcome.last_screenshot} |"
             )
-    lines.extend(failed_rows if failed_rows else ["| - | 无失败任务 | - | - |"])
+    lines.extend(failed_rows if failed_rows else ["| - | - | 无失败任务 | - | - | - |"])
+    lines.extend(_output_constraint_note(violation_ids))
 
     # [R3-3] 基准有效性
     lines.append("")

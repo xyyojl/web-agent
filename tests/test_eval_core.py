@@ -20,6 +20,7 @@ from eval.eval_core import (
     _avg_steps_value,
     _build_case_record,
     _has_complete_evidence,
+    _infra_error_count,
     _recovery_counts,
     _step_success_counts,
     _task_success_counts,
@@ -29,6 +30,7 @@ from eval.eval_core import (
     compute_raw_metrics,
     load_cases,
     outcome_sensitive_values,
+    select_cases,
     render_artifact_summary,
     run_one_case,
     write_artifact,
@@ -315,6 +317,173 @@ def test_recovery_counts_excludes_safety_block_cases():
     recovered, had_failed = _recovery_counts(outcomes)
     assert had_failed == 1  # 只统计非 safety_block 的那一条
     assert recovered == 1
+
+
+def test_output_constraint_violation_detects_answer_wrapped_in_extra_text():
+    """基准值是实际输出的真子串 → 判为输出约束违规，但仍然计为失败。
+
+    取材自 2026-08-13 真实观察到的三次失败（L22/L31/L34），它们都是
+    "答案对了、外面裹着别的字"。
+    """
+    samples = [
+        ("8Q4T", "本次校验码为 8Q4T。"),
+        ("SYNC-2208", "同步任务已完成，批次号：SYNC-2208，本次同步记录数 348。"),
+        ("ORD-7788", "订单号：ORD-7788；发货仓：华东仓"),
+    ]
+    for expected, actual in samples:
+        case = _case(id="L22", verify_mode="exact")
+        case["expected_output"] = expected
+        outcome = _outcome(
+            case=case,
+            agent_result=_agent_result(output=actual, success=True),
+            verify_success=False,
+        )
+        assert outcome.is_output_constraint_violation is True
+        assert outcome.failure_kind == "输出约束违规"
+        # 标注只改归因，不改判定：仍然算失败，仍然进分母。
+        assert outcome.succeeded is False
+        assert _task_success_counts([outcome]) == (0, 1)
+
+
+def test_output_constraint_violation_excludes_real_wrong_answers():
+    """真的答错了、成功了、或非 exact 模式的，都不能被误判成输出约束违规。"""
+    wrong = _case(id="L32", verify_mode="exact")
+    wrong["expected_output"] = "2350"
+    wrong_outcome = _outcome(
+        case=wrong,
+        agent_result=_agent_result(output="2740", success=True),
+        verify_success=False,
+    )
+    assert wrong_outcome.is_output_constraint_violation is False
+    assert wrong_outcome.failure_kind == "任务失败"
+
+    # json_schema 下"少一个字段/合计算错"是真的答错（L33/L21），不属于这一类。
+    schema_case = _case(id="L33", verify_mode="json_schema")
+    schema_case["expected_output"] = "已完成"
+    schema_outcome = _outcome(
+        case=schema_case,
+        agent_result=_agent_result(output='[{"status": "已完成"}]', success=True),
+        verify_success=False,
+    )
+    assert schema_outcome.is_output_constraint_violation is False
+
+    passing = _case(id="L01", verify_mode="exact")
+    passing["expected_output"] = "v2.3.1"
+    passing_outcome = _outcome(
+        case=passing,
+        agent_result=_agent_result(output="v2.3.1"),
+        verify_success=True,
+    )
+    assert passing_outcome.is_output_constraint_violation is False
+    assert passing_outcome.failure_kind == ""
+
+    # 基础设施故障优先级更高：没测成就谈不上格式对错。
+    infra = _case(id="P02", verify_mode="exact")
+    infra["expected_output"] = "x"
+    infra_outcome = _outcome(
+        case=infra,
+        agent_result=_agent_result(output="xy", fail_reason="open_failed: 超时", success=False),
+        verify_success=False,
+    )
+    assert infra_outcome.failure_kind == "基础设施故障"
+    assert infra_outcome.is_output_constraint_violation is False
+
+
+def test_select_cases_filters_by_ids_and_levels():
+    """--cases 与 --level 都生效，且两者是与关系。"""
+    all_local = select_cases("local")
+    assert len(all_local) == 32
+
+    by_id = select_cases("local", ["L18", "L19"])
+    assert [c["id"] for c in by_id] == ["L18", "L19"]
+
+    l3 = select_cases("local", None, ["L3"])
+    assert l3 and all(c["level"] == "L3" for c in l3)
+
+    both = select_cases("local", ["L17", "L18", "L21"], ["L3"])
+    # L21 是 L2，被 level 过滤掉；两个条件取交集而不是并集。
+    assert [c["id"] for c in both] == ["L17", "L18"]
+
+    multi_level = select_cases("all", None, ["L2", "L3"])
+    assert {c["level"] for c in multi_level} == {"L2", "L3"}
+
+
+def test_select_cases_warns_on_unknown_id_without_raising(caplog):
+    """未知 case id 只记 warning 不中断，保持与 load_cases 一致的容错方式。"""
+    with caplog.at_level(logging.WARNING, logger="eval.eval_core"):
+        selected = select_cases("local", ["L01", "L99"])
+    assert [c["id"] for c in selected] == ["L01"]
+    assert "L99" in caplog.text
+
+
+def test_task_success_counts_excludes_infra_errors():
+    """基础设施故障（外网打不开、LLM 返回空）不进 task_success_rate 的分子分母。
+
+    这两条既不算 agent 通过、也不算 agent 失败——它们根本没测成。若计入分母，
+    同一套题会因为当下的网络/服务端状况而算出不同的成功率，难度结论就不可比了。
+    """
+    outcomes = [
+        _outcome(agent_result=_agent_result(), verify_success=True),
+        _outcome(
+            case=_case(id="P02"),
+            agent_result=_agent_result(
+                fail_reason="open_failed: 打开页面失败: Page.goto: net::ERR_TIMED_OUT",
+                success=False,
+            ),
+            verify_success=False,
+        ),
+        _outcome(
+            case=_case(id="L13"),
+            agent_result=_agent_result(
+                fail_reason="llm_error: ActionSelector LLM 请求连续失败 3 次",
+                success=False,
+            ),
+            verify_success=False,
+        ),
+    ]
+    assert _task_success_counts(outcomes) == (1, 1)
+    assert _infra_error_count(outcomes) == 2
+    # 排除不等于隐瞒：指标值上必须标出这次有几条没测成。
+    assert compute_metrics(outcomes)["task_success_rate"] == "1/1（基础设施故障 2 条未计分）"
+
+
+def test_infra_error_does_not_swallow_ordinary_or_successful_cases():
+    """只有失败且命中前缀的 case 才算基础设施故障。
+
+    两条边界：verify_failed 这类正常失败必须照常计分；runner_crash 是评测框架
+    自身的缺陷，刻意不列入豁免，必须留在分母里暴露出来。
+    """
+    ordinary = _outcome(
+        agent_result=_agent_result(fail_reason="verify_failed: 不一致", success=False),
+        verify_success=False,
+    )
+    crashed = _outcome(case=_case(id="L02"), verify_success=False)
+    crashed.crash_reason = "boom"
+    passing = _outcome(case=_case(id="L03"), agent_result=_agent_result(), verify_success=True)
+
+    assert ordinary.is_infra_error is False
+    assert crashed.is_infra_error is False
+    assert passing.is_infra_error is False
+    assert _task_success_counts([ordinary, crashed, passing]) == (1, 3)
+    assert "基础设施故障" not in compute_metrics([ordinary, crashed, passing])["task_success_rate"]
+
+
+def test_evidence_completeness_denominator_keeps_infra_errors():
+    """证据完整性的分母不跟着排除：没跑起来的 case 同样没有证据，必须留在口径里。"""
+    ok = _outcome(
+        agent_result=_agent_result(),
+        verify_success=True,
+        steps_records=[{"screenshot": "step-001.png"}],
+    )
+    infra = _outcome(
+        case=_case(id="P02"),
+        agent_result=_agent_result(fail_reason="open_failed: 超时", success=False),
+        verify_success=False,
+    )
+    metrics = compute_metrics([ok, infra])
+    assert metrics["task_success_rate"] == "1/1（基础设施故障 1 条未计分）"
+    # 只关心分母：两条 case 都要留在证据口径里，分子由 _has_complete_evidence 另行判定。
+    assert metrics["evidence_completeness"].split("（")[0].endswith("/2")
 
 
 def test_recovery_counts_zero_when_no_failed_steps():
@@ -682,7 +851,7 @@ def test_artifact_summary_redacts_failed_task(tmp_path):
     assert "[REDACTED:browser_type_input]" in summary
     assert "| L01 |" in summary
     assert "step-sensitive.png" in summary
-    assert "| L02 | 点击取消按钮 | element_not_found | step-ordinary.png |" in summary
+    assert "| L02 | 是 | 任务失败 | 点击取消按钮 | element_not_found | step-ordinary.png |" in summary
     assert results["cases"][0]["succeeded"] is False
 
 

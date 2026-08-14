@@ -2,9 +2,17 @@
 汇总 6 项指标并生成 eval_summary.md。
 
 用法：
-    uv run python eval/run_eval.py --suite local     # 本地 26 条
+    uv run python eval/run_eval.py --suite local     # 本地 32 条
     uv run python eval/run_eval.py --suite public    # 公开 5 条
     uv run python eval/run_eval.py --suite all       # 全部
+    uv run python eval/run_eval.py --cases L18,L19   # 只跑指定的几条
+    uv run python eval/run_eval.py --level L2        # 只跑某一分级（L2/L3 批量复跑用）
+    uv run python eval/run_eval.py --level L2,L3     # 多个分级
+    uv run python eval/run_eval.py --level L3 --cases L17,L18,L19   # 两者是与关系
+
+--cases 的语义与 eval/run_ablation.py 的同名参数一致，两者共用
+eval_core.select_cases() 的筛选实现。注意跑子集同样会覆盖 eval_summary.md，
+它是固定路径的单份文件——子集报告不能当全量基线用。
 
 case 加载 / 单 case 执行 / 指标计算的实现在 eval/eval_core.py 里，本文件
 只保留 markdown 汇总报告相关的部分（与 eval/run_ablation.py 共用 core，
@@ -44,10 +52,13 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     _METRIC_ORDER,
     _SUITE_LABELS,
     _get_git_info,
+    _output_constraint_note,
     compute_metrics,
     load_cases,
     redact_outcome_failure_fields,
+    resolve_suites,
     run_one_case,
+    select_cases,
     write_artifact,
 )
 
@@ -112,21 +123,29 @@ def _render_summary_md(
 
     lines.append("")
     lines.append("## 失败任务")
-    lines.append("| Case ID | 任务 | fail_reason | 最后截图 |")
-    lines.append("|---------|------|-------------|---------|")
+    lines.append("| Case ID | 计分 | 失败类型 | 任务 | fail_reason | 最后截图 |")
+    lines.append("|---------|------|---------|------|-------------|---------|")
 
     failed_rows = []
+    violation_ids: list[str] = []
     for suite in suites_present:
         for outcome in all_outcomes[suite]:
             if outcome.succeeded:
                 continue
             case_id = outcome.case.get("id", "?")
             task, fail_reason = redact_outcome_failure_fields(outcome)
+            # 基础设施故障仍然逐条列出，只是标明它没进 task_success_rate 的
+            # 分母——排除是为了让难度结论稳定，不是为了让失败从报告里消失。
+            scored = "否" if outcome.is_infra_error else "是"
+            if outcome.is_output_constraint_violation:
+                violation_ids.append(case_id)
             failed_rows.append(
-                f"| {case_id} | {task} | {fail_reason} | {outcome.last_screenshot} |"
+                f"| {case_id} | {scored} | {outcome.failure_kind} | {task} "
+                f"| {fail_reason} | {outcome.last_screenshot} |"
             )
 
-    lines.extend(failed_rows if failed_rows else ["| - | 无失败任务 | - | - |"])
+    lines.extend(failed_rows if failed_rows else ["| - | - | 无失败任务 | - | - | - |"])
+    lines.extend(_output_constraint_note(violation_ids))
     return "\n".join(lines) + "\n"
 
 
@@ -186,8 +205,17 @@ async def _enforce_domain_politeness(url: str) -> None:
     _last_domain_access[domain] = time.monotonic()
 
 
-async def _run_suite(suite: str, config: AgentConfig) -> list[CaseOutcome]:
-    cases = load_cases(CASE_DIRS[suite])
+async def _run_suite(
+    suite: str, config: AgentConfig, cases: list[EvalCase] | None = None
+) -> list[CaseOutcome]:
+    """运行一个 suite 的 case。
+
+    cases 缺省为 None 时跑该 suite 下全部 case；调用方也可以传入已经按
+    --cases / --level 过滤好的子集，此时 robots.txt 检查、域名礼貌性间隔、
+    case_delay 这些约束仍然照常生效——过滤只决定跑哪些，不改变怎么跑。
+    """
+    if cases is None:
+        cases = load_cases(CASE_DIRS[suite])
     outcomes: list[CaseOutcome] = []
     for idx, case in enumerate(cases):
         case_id = case.get("id", "?")
@@ -220,12 +248,32 @@ async def _run_suite(suite: str, config: AgentConfig) -> list[CaseOutcome]:
     return outcomes
 
 
+def _parse_case_ids(case_arg: str | None) -> list[str] | None:
+    """把 --cases/--case 的原始字符串解析成 case id 列表；空值返回 None（表示不过滤）。
+
+    容忍两种历史写法：条目带 .json 后缀（旧 --case 支持传文件名），以及
+    分隔符两侧的空格。全部条目都是空白时按"没有过滤条件"处理，避免
+    `--cases ""` 这种输入静默地把选择集清空。
+    """
+    if not case_arg:
+        return None
+    ids = [item.strip().removesuffix(".json") for item in case_arg.split(",")]
+    ids = [item for item in ids if item]
+    return ids or None
+
+
 async def main_async(
     suite_arg: str,
     case_arg: str | None = None,
     artifact_dir: str | None = None,
     archive_case_ids: list[str] | None = None,
+    levels: list[str] | None = None,
 ) -> None:
+    """跑一次批量评测。
+
+    case_arg 是逗号分隔的 case id 列表（如 "L18,L19"），缺省表示不按 id 过滤；
+    levels 是要跑的分级（如 ["L2"]），缺省表示不按分级过滤。两者是与关系。
+    """
     if artifact_dir and not _is_valid_artifact_dir(artifact_dir):
         raise ValueError(
             "artifact directory must end with eval-YYYYMMDD (for example "
@@ -237,61 +285,44 @@ async def main_async(
     all_outcomes: dict[str, list[CaseOutcome]] = {}
     suite_metrics: dict[str, dict[str, str]] = {}
 
-    if case_arg:
-        # 如果指定了单个 case，我们需要在所有 suite 中查找该 case
-        # case_arg 可以是 case_id（如 "local_01"）或者文件名（如 "local_01.json"）
-        target_case_file = case_arg if case_arg.endswith(".json") else f"{case_arg}.json"
-        found_case: EvalCase | None = None
-        found_suite: str | None = None
+    case_ids = _parse_case_ids(case_arg)
+    filtered = case_ids is not None or levels is not None
 
-        for suite, suite_dir in CASE_DIRS.items():
-            path = os.path.join(suite_dir, target_case_file)
-            if os.path.isfile(path):
-                try:
-                    with open(path, encoding="utf-8") as f:
-                        found_case = json.load(f)
-                        found_suite = suite
-                        break
-                except (OSError, json.JSONDecodeError) as exc:
-                    logger.error("加载指定的 case 失败: %s (%s)", path, type(exc).__name__)
-                    sys.exit(1)
-
-        if found_case is None or found_suite is None:
-            logger.error("未找到指定的 case: %s", case_arg)
+    if filtered:
+        # 过滤后仍然逐 suite 运行，而不是把选中的 case 拍平成一个列表：
+        # public suite 的 robots.txt 检查与域名礼貌性间隔是按 suite 归属决定的，
+        # 拍平之后就无从判断某条 case 该不该走这套约束。
+        selected = select_cases(suite_arg, case_ids, levels)
+        if not selected:
+            logger.error(
+                "按 cases=%s / level=%s 过滤后没有任何可运行的 case，已终止",
+                case_arg, levels,
+            )
             sys.exit(1)
+        logger.info(
+            "本次只运行 %d 条 case: %s",
+            len(selected), ",".join(c.get("id", "?") for c in selected),
+        )
+        # eval_summary.md 是固定路径的单份文件，跑子集会把上一次全量的结果覆盖掉。
+        # 这里显式提醒，避免事后把一份子集报告误当成全量基线来比。
+        logger.warning(
+            "运行的是子集，%s 将只反映这 %d 条 case，不再是全量基线",
+            _SUMMARY_PATH, len(selected),
+        )
 
-        assert found_case is not None   # 类型收窄：消除 Any|None 警告
-        assert found_suite is not None  # 类型收窄：消除 str|None 警告
-
-        logger.info("运行单个 case [%s] (来自 %s 套件)", found_case.get("id", "?"), found_suite)
-
-        # [R3-5] public suite 礼貌性约束
-        if found_suite == "public":
-            url = found_case.get("url", "")
-            if url and not _check_robots_txt(url):
-                logger.warning("case %s 的 URL 被 robots.txt 禁止，跳过", case_arg)
-                outcome = CaseOutcome(case=found_case)
-                outcome.crash_reason = "robots_txt_disallowed"
-            else:
-                if url:
-                    await _enforce_domain_politeness(url)
-                outcome = await run_one_case(found_case, config)
-        else:
-            outcome = await run_one_case(found_case, config)
-
-        _log_case_completion(outcome)
-
-        all_outcomes[found_suite] = [outcome]
-        suite_metrics[found_suite] = compute_metrics([outcome])
-    else:
-        suites = ["local", "public"] if suite_arg == "all" else [suite_arg]
-        for suite in suites:
-            outcomes = await _run_suite(suite, config)
-            if not outcomes:
-                logger.warning("suite=%s 没有可运行的 case，已跳过该 suite 的汇总", suite)
+    for suite in resolve_suites(suite_arg):
+        suite_cases = None
+        if filtered:
+            suite_ids = {c.get("id") for c in selected}
+            suite_cases = [c for c in load_cases(CASE_DIRS[suite]) if c.get("id") in suite_ids]
+            if not suite_cases:
                 continue
-            all_outcomes[suite] = outcomes
-            suite_metrics[suite] = compute_metrics(outcomes)
+        outcomes = await _run_suite(suite, config, suite_cases)
+        if not outcomes:
+            logger.warning("suite=%s 没有可运行的 case，已跳过该 suite 的汇总", suite)
+            continue
+        all_outcomes[suite] = outcomes
+        suite_metrics[suite] = compute_metrics(outcomes)
 
     if not suite_metrics:
         logger.warning("本次运行没有任何 suite 产出结果，仍会写出一份空的 eval_summary.md")
@@ -332,9 +363,19 @@ def main() -> None:
         help="要运行的 case 套件（默认 all）",
     )
     parser.add_argument(
+        "--cases",
+        default=None,
+        help="逗号分隔的 case id 列表（如 L18,L19），缺省表示跑该 suite 下全部 case",
+    )
+    parser.add_argument(
         "--case",
         default=None,
-        help="指定要运行的单个 case ID 或文件名（例如 local_01 或 local_01.json）",
+        help="[已废弃] --cases 的旧名字，只接受单个 case ID 或文件名；请改用 --cases",
+    )
+    parser.add_argument(
+        "--level",
+        default=None,
+        help="只跑指定分级的 case，逗号分隔（如 L2 或 L2,L3）；可与 --cases 叠加（与关系）",
     )
     parser.add_argument(
         "--artifact-dir",
@@ -349,6 +390,20 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # --case 是 --cases 的历史别名。两个都给且不一致时直接报错，不猜用户想要哪个。
+    if args.case and args.cases and args.case != args.cases:
+        parser.error("--case 与 --cases 同时给出且取值不同，请只用 --cases")
+    case_arg = args.cases or args.case
+    if args.case and not args.cases:
+        logger.warning("--case 已废弃，请改用 --cases（本次按 --cases %s 处理）", args.case)
+
+    levels: list[str] | None = None
+    if args.level:
+        levels = [lv.strip().upper() for lv in args.level.split(",") if lv.strip()]
+        unknown = [lv for lv in levels if lv not in {"L1", "L2", "L3"}]
+        if unknown:
+            parser.error(f"--level 只接受 L1/L2/L3，收到: {','.join(unknown)}")
+
     # 解析 archive-case-traces
     archive_case_ids: list[str] | None = None
     if args.archive_case_traces:
@@ -359,9 +414,10 @@ def main() -> None:
 
     asyncio.run(main_async(
         args.suite,
-        args.case,
+        case_arg,
         artifact_dir=args.artifact_dir,
         archive_case_ids=archive_case_ids,
+        levels=levels,
     ))
 
 

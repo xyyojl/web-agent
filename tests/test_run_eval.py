@@ -148,7 +148,7 @@ def test_default_summary_redacts_failed_task():
     assert "[REDACTED:browser_type_input]" in summary
     assert "| L01 |" in summary
     assert "step-sensitive.png" in summary
-    assert "| L02 | 点击取消按钮 | element_not_found | step-ordinary.png |" in summary
+    assert "| L02 | 是 | 任务失败 | 点击取消按钮 | element_not_found | step-ordinary.png |" in summary
 
 
 def test_default_summary_uses_registered_type_values_without_task_keyword():
@@ -225,7 +225,10 @@ async def test_eval_runner_keeps_ordinary_task_summary_in_logs(tmp_path, caplog)
             with patch("eval.run_eval._SUMMARY_PATH", str(tmp_path / "eval_summary.md")):
                 await run_eval.main_async("local", "L01", None, None)
 
-    assert "开始运行 case L01" not in caplog.text  # 单 case 路径不重复记录开始日志
+    # --cases 过滤后不再走独立的"单 case"分支，而是复用 _run_suite，
+    # 因此现在同样会记录"开始运行 case"——这是路径统一后的预期行为。
+    assert "本次只运行 1 条 case: L01" in caplog.text
+    assert "开始运行 case L01" in caplog.text
     assert "case L01 完成: PASS（任务：test task）" in caplog.text
     assert "[REDACTED:browser_type_input]" not in caplog.text
 

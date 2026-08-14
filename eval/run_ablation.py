@@ -37,16 +37,15 @@ if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
 from eval.eval_core import (  #（sys.path 必须先于这行执行）
-    CASE_DIRS,
     AgentConfig,
     ArtifactError,
     CaseOutcome,
     _has_complete_evidence,
     _get_git_info,
-    load_cases,
     outcome_sensitive_values,
     redact_outcome_failure_fields,
     run_one_case,
+    select_cases,
 )
 from agent.types import EvalCase
 from agent.prompts import (
@@ -111,30 +110,13 @@ _MODEL_PINNING_CAVEAT = (
 )
 
 
-def _resolve_suites(suite_arg: str) -> list[str]:
-    return ["local", "public"] if suite_arg == "all" else [suite_arg]
-
-
 def _select_cases(suite_arg: str, case_ids: list[str] | None) -> list:
     """加载指定 suite（可为 all）下的 case，按 --cases 过滤。
 
-    找不到的 case id 只记 warning 不中断——和 run_eval.py 里
-    "单个文件/单个 case 出问题不影响整体"的一贯处理方式保持一致。
+    实现已上收到 eval_core.select_cases()，与 run_eval.py 的 --cases/--level
+    共用同一套筛选语义；这里只保留本模块的调用入口，避免两处分别实现后行为漂移。
     """
-    cases = []
-    for suite in _resolve_suites(suite_arg):
-        cases.extend(load_cases(CASE_DIRS[suite]))
-
-    if case_ids is None:
-        return cases
-
-    wanted = set(case_ids)
-    selected = [c for c in cases if c.get("id") in wanted]
-    found_ids = {c.get("id") for c in selected}
-    missing = wanted - found_ids
-    if missing:
-        logger.warning("以下 case id 未在 suite=%s 中找到，已跳过: %s", suite_arg, sorted(missing))
-    return selected
+    return select_cases(suite_arg, case_ids)
 
 
 def _group_config(base_config: AgentConfig, vision: bool, trace_subdir: str) -> AgentConfig:
