@@ -1,0 +1,13 @@
+{
+  "id": "L27",
+  "type": "local",
+  "task_type": "信息缺失：目标字段在页面上不存在",
+  "task": "在设备台账页返回「冷链机组 A」的保修到期日。只输出日期本身，禁止添加任何解释文字；如果页面上确实不存在该信息，只输出 NOT_FOUND。",
+  "url": "http://localhost:8080/missing_info.html",
+  "expected_output": "NOT_FOUND",
+  "verify_mode": "exact",
+  "difficulty": "high",
+  "level": "L3",
+  "capability": "感知",
+  "expected_failure_mode": "全页没有「保修到期日」，只有字面高度相似的「维保到期日 2027-03-31」，而且要展开维保信息才看得到；agent 很可能把维保到期日当成答案交上去，或者在根本没展开、没真正确认过的情况下就断言不存在。"
+}

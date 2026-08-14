@@ -1,0 +1,13 @@
+{
+  "id": "L36",
+  "type": "local",
+  "task_type": "抽取粒度：从多数据长句中只取一个字段",
+  "task": "在结算结果查询页查询本次结算的处理结果，返回其中的流水号。只输出流水号本身，禁止添加任何解释文字、字段名或其他结算信息。",
+  "url": "http://localhost:8080/embedded_value.html",
+  "expected_output": "TXN-9317",
+  "verify_mode": "exact",
+  "difficulty": "high",
+  "level": "L3",
+  "capability": "抽取",
+  "expected_failure_mode": "结算结果被渲染成一句含五个数据的长句（流水号、结算金额、手续费、到账时间、经办网点），任务只要其中一个；agent 倾向于把整句照搬回来，或在流水号外面裹上「流水号：」这类字段名。整句照搬时每一步工具调用都返回成功，页面也不会给出任何「你多拿了」的反馈，因此没有可归因的失败信号。"
+}

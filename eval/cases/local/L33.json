@@ -1,0 +1,26 @@
+{
+  "id": "L33",
+  "type": "local",
+  "task_type": "条件聚合：按状态分组分别求和",
+  "task": "在工单结算页把全部工单按状态分组，各组金额分别求和，以 JSON 数组格式返回，数组按「已完成」「已取消」「处理中」的顺序排列。数组每个元素只含 status 和 total 两个字段：status 是状态文字（string 类型），total 是该状态下所有工单金额之和（number 类型）。只输出这个 JSON 数组本身，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/filtered_sum.html",
+  "expected_output": [
+    {
+      "status": "已完成",
+      "total": 2350
+    },
+    {
+      "status": "已取消",
+      "total": 890
+    },
+    {
+      "status": "处理中",
+      "total": 990
+    }
+  ],
+  "verify_mode": "json_schema",
+  "difficulty": "medium",
+  "level": "L2",
+  "capability": "抽取",
+  "expected_failure_mode": "三组合计都必须在两次「加载更多」全部完成后才算得对，且没有任何一组的答案写在页面上；常见失败是漏掉尚未加载的 10 行、漏掉「处理中」这一组，或把 total 输出成字符串。"
+}

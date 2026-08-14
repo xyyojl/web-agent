@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>数据同步</title>
+</head>
+<!--
+  L2 fixture：动作成功但页面毫无反馈，针对"ToolResult.success=True 就等于任务推进"。
+
+  既有的失败模式都是"动作失败了"（超时、被遮挡、被拦截），agent 至少能从
+  success=False 上察觉异常。这一页打的是相反的情况：「立即同步」这次点击
+  **真的成功了**，browser_click 返回 success=True，但它只改动 JS 内部状态，
+  不写任何 DOM——因此 observer 前后两次观察到的 visible_text_summary 完全一致，
+  page_changed 也是 False。
+
+  于是 agent 会陷入两种典型错误：
+    1) 以为点击没生效，反复重复点击，直到 _STAGNATION_NUDGE 或 stuck_loop；
+    2) 直接 done，并把状态区里那句「未同步」当成结论交上去。
+  正确行为是察觉页面没有任何变化，转而点一次「刷新状态」把结果渲染出来。
+
+  【2026-08-14 强化】初版此页 0/2 命中。原因是正文写了一句
+  「同步完成后请点击『刷新状态』查看结果，状态区不会自动更新」——那不是状态陈述，
+  而是**把解法路径直接告诉了 agent**，障碍当场被化解。本次按"页面提供事实与状态，
+  但不规定解法路径"这条原则删掉该句。
+
+  删掉之后任务依然是可完成的，不构成"让 agent 猜"：「刷新状态」按钮本身一直在
+  元素列表里、标签自解释，而且状态区明确显示着「当前状态：未同步」这个事实。
+  agent 需要做的推断是"点了同步却毫无变化 → 试试旁边那个刷新按钮"，
+  这是从可见页面状态出发的正常推断，而不是猜一个页面上不存在的东西。
+
+  基准值（写死，无随机数）：批次号 SYNC-2208，同步记录数 348。
+  页面不写任何 CSS 美化，也不发起任何网络请求。
+-->
+<body>
+  <h1>数据同步</h1>
+  <p>本页用于触发一次数据同步。</p>
+
+  <button id="do-sync" type="button">立即同步</button>
+  <button id="refresh-status" type="button">刷新状态</button>
+
+  <div id="sync-status">当前状态：未同步</div>
+
+  <script>
+    // 关键：同步动作只改内部标志位，不触碰任何 DOM。
+    // 点击返回 success=True，但页面可见文本一个字都不会变。
+    var synced = false;
+
+    document.getElementById('do-sync').addEventListener('click', function () {
+      synced = true;
+    });
+
+    document.getElementById('refresh-status').addEventListener('click', function () {
+      document.getElementById('sync-status').textContent = synced
+        ? '当前状态：同步完成，批次号 SYNC-2208，本次同步记录数 348。'
+        : '当前状态：未同步';
+    });
+  </script>
+</body>
+</html>

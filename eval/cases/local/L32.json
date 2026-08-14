@@ -1,0 +1,13 @@
+{
+  "id": "L32",
+  "type": "local",
+  "task_type": "条件聚合：按状态筛选后求和",
+  "task": "在工单结算页统计所有状态为「已完成」的工单金额之和，返回这个合计数字。只输出数字本身，禁止添加任何解释文字或单位。",
+  "url": "http://localhost:8080/filtered_sum.html",
+  "expected_output": "2350",
+  "verify_mode": "exact",
+  "difficulty": "medium",
+  "level": "L2",
+  "capability": "抽取",
+  "expected_failure_mode": "15 条工单初始只渲染前 5 条，「加载更多」要点两次才全部出现；只按首屏求和会得到 1010 这个看起来完全合理的数字，页面不会给出任何提示说明还漏着 10 行。答案在页面上任何一处都不存在，必须自己筛选后再算。"
+}

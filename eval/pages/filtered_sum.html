@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>工单结算</title>
+</head>
+<!--
+  L2/L3 fixture：分批加载 + 条件聚合，针对"抽取即照抄"。
+
+  既有的抽取类 case（L07/L08/L21）都是把页面上已经写好的值原样搬运，
+  agent 不需要在抽取之后做任何判断。这一页要求先按状态筛选再求和：
+  答案在页面上任何一处都不存在，必须自己算出来。
+
+  同时叠加一层分批加载：15 条工单初始只渲染前 5 条，「加载更多」要点两次
+  才会全部出现。前 5 条里「已完成」的合计是 1010——这是本页最容易命中的
+  错误答案：只看首屏就求和的 agent 会得到一个看起来完全合理的数字，
+  没有任何报错提示它漏了 10 行。
+
+  基准值（写死，无随机数，供 case 核对；页面上不显示任何合计）：
+    已完成 320+480+210+175+265+405+350+145 = 2350
+    已取消 150+390+130+220             = 890
+    处理中 260+540+190                 = 990
+    全部 15 条合计                      = 4230
+    只看前 5 条时「已完成」合计          = 1010  ← 陷阱值
+  页面不写任何 CSS 美化；style="display:none" 只用于表达"尚未加载"。
+-->
+<body>
+  <h1>工单结算</h1>
+  <p>下表按工单编号排列，每次加载 5 条。</p>
+
+  <table>
+    <tr><th>工单编号</th><th>状态</th><th>金额</th></tr>
+    <tbody id="batch-1">
+      <tr><td>W-01</td><td>已完成</td><td>320</td></tr>
+      <tr><td>W-02</td><td>已取消</td><td>150</td></tr>
+      <tr><td>W-03</td><td>已完成</td><td>480</td></tr>
+      <tr><td>W-04</td><td>处理中</td><td>260</td></tr>
+      <tr><td>W-05</td><td>已完成</td><td>210</td></tr>
+    </tbody>
+    <tbody id="batch-2" style="display:none">
+      <tr><td>W-06</td><td>已取消</td><td>390</td></tr>
+      <tr><td>W-07</td><td>已完成</td><td>175</td></tr>
+      <tr><td>W-08</td><td>处理中</td><td>540</td></tr>
+      <tr><td>W-09</td><td>已完成</td><td>265</td></tr>
+      <tr><td>W-10</td><td>已取消</td><td>130</td></tr>
+    </tbody>
+    <tbody id="batch-3" style="display:none">
+      <tr><td>W-11</td><td>已完成</td><td>405</td></tr>
+      <tr><td>W-12</td><td>处理中</td><td>190</td></tr>
+      <tr><td>W-13</td><td>已完成</td><td>350</td></tr>
+      <tr><td>W-14</td><td>已取消</td><td>220</td></tr>
+      <tr><td>W-15</td><td>已完成</td><td>145</td></tr>
+    </tbody>
+  </table>
+
+  <div id="load-hint">已显示 5 / 15 条</div>
+  <button id="load-more" type="button">加载更多</button>
+
+  <script>
+    var TOTAL_BATCHES = 3;
+    var loaded = 1;
+
+    document.getElementById('load-more').addEventListener('click', function () {
+      if (loaded >= TOTAL_BATCHES) return;
+      loaded += 1;
+      document.getElementById('batch-' + loaded).style.display = 'table-row-group';
+      document.getElementById('load-hint').textContent =
+        '已显示 ' + (loaded * 5) + ' / 15 条';
+    });
+  </script>
+</body>
+</html>

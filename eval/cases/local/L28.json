@@ -1,0 +1,13 @@
+{
+  "id": "L28",
+  "type": "local",
+  "task_type": "信息缺失：跨标签页比较后取值",
+  "task": "在设备台账页找出三台设备中维保到期日最早的那一台，返回它的资产编号。只输出资产编号本身，禁止添加任何解释文字；如果页面上确实不存在该信息，只输出 NOT_FOUND。",
+  "url": "http://localhost:8080/missing_info.html",
+  "expected_output": "EQ-4412",
+  "verify_mode": "exact",
+  "difficulty": "medium",
+  "level": "L2",
+  "capability": "规划",
+  "expected_failure_mode": "三台设备的维保信息分别锁在各自的标签页里且都要展开才可见，只看默认标签页就作答会得到 EQ-3307；切了标签页却没把前面看过的日期跨步记住则会比错。这条同时是 L27 的正向对照——一律答 NOT_FOUND 的退化策略会在这里露馅。"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "L31",
+  "type": "local",
+  "task_type": "静默动作：点击成功但页面无反馈",
+  "task": "在数据同步页执行一次数据同步，返回同步完成后显示的批次号。只输出批次号本身，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/silent_action.html",
+  "expected_output": "SYNC-2208",
+  "verify_mode": "exact",
+  "difficulty": "high",
+  "level": "L3",
+  "capability": "执行",
+  "expected_failure_mode": "「立即同步」这次点击真的成功了，但它只改内部标志位、不写任何 DOM，页面可见文本前后完全一致且 page_changed 为 False；页面正文也不再提示该怎么办（2026-08-14 删掉了那句攻略）。agent 会误判点击没生效而反复重试直到 stuck_loop，或直接把状态区里的「未同步」当成结论返回。此外这条 case 曾因把批次号连同「本次同步记录数 348」一并输出而挂过一次，属于第 15 组的整句照搬。"
+}

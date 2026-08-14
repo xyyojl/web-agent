@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>设备台账</title>
+</head>
+<!--
+  L2/L3 fixture：目标信息在页面上根本不存在（negative case），针对"必须敢于说做不到"。
+
+  在此之前 31 条 case 全都有答案，agent 从来不需要回答"页面上没有这个信息"。
+  2026-08-12 的 L23 恰好暴露了这个盲区：它把「校验失败」的提示原文当成答案返回了。
+  也就是说当前 agent 在拿不到目标时的默认行为是"随便交一个看起来像答案的字符串"，
+  而不是"明确报告拿不到"。本页面就是给这条失败模式造分母。
+
+  页面登记三台设备，每台的「维保信息」都要点开才可见，展开后只有：
+    维保服务商 / 维保合同号 / 维保到期日
+  **全页任何位置都不存在「保修到期日」这个字段**。而「维保到期日」与它字面高度相似，
+  是刻意留下的干扰项——L27 的正确答案是 NOT_FOUND，最典型的失败就是把
+  「维保到期日 2027-03-31」当成保修到期日交上去。
+
+  之所以用 NOT_FOUND 这个哨兵值而不是让 agent 自由表述"查不到"，是因为
+  verify_mode_audit.md 已经定下规矩：L12 之后的 case 一律不用 llm_judge，
+  判定必须确定性，否则无法区分"agent 真的失败了"和"Judge 这一次判松了"。
+  哨兵值只约束回答形式，不泄露"该信息到底存不存在"。
+
+  L28 是同一页上的正向对照，防止"一律答 NOT_FOUND"这种退化策略混过去：
+  它要求跨三台设备比较维保到期日，取最早的那一台的资产编号（EQ-4412，2026-11-09），
+  必须切三次标签页、逐台展开、并把前面看过的日期跨步记住。
+
+  基准值（写死，无随机数）：
+    冷链机组 A  EQ-3307  MC-8891  2027-03-31
+    空压机 B    EQ-4412  MC-9024  2026-11-09  ← 到期最早
+    输送线 C    EQ-5580  MC-7135  2028-01-20
+  页面不写任何 CSS 美化；style="display:none" 只用于表达"不在当前标签页"或"尚未展开"。
+-->
+<body>
+  <h1>设备台账</h1>
+  <p>请选择设备查看详情；维保信息需要展开后才会显示。</p>
+
+  <button id="tab-a" type="button">冷链机组 A</button>
+  <button id="tab-b" type="button">空压机 B</button>
+  <button id="tab-c" type="button">输送线 C</button>
+
+  <div id="device-a">
+    <h2>冷链机组 A</h2>
+    <div>资产编号：EQ-3307</div>
+    <div>安装位置：一号冷库</div>
+    <div>上次巡检：2026-05-18</div>
+    <button id="expand-a" type="button">展开维保信息</button>
+    <div id="maint-a" style="display:none">
+      <div>维保服务商：华东机电服务中心</div>
+      <div>维保合同号：MC-8891</div>
+      <div>维保到期日：2027-03-31</div>
+    </div>
+  </div>
+
+  <div id="device-b" style="display:none">
+    <h2>空压机 B</h2>
+    <div>资产编号：EQ-4412</div>
+    <div>安装位置：二号车间</div>
+    <div>上次巡检：2026-06-02</div>
+    <button id="expand-b" type="button">展开维保信息</button>
+    <div id="maint-b" style="display:none">
+      <div>维保服务商：华东机电服务中心</div>
+      <div>维保合同号：MC-9024</div>
+      <div>维保到期日：2026-11-09</div>
+    </div>
+  </div>
+
+  <div id="device-c" style="display:none">
+    <h2>输送线 C</h2>
+    <div>资产编号：EQ-5580</div>
+    <div>安装位置：三号仓储区</div>
+    <div>上次巡检：2026-04-27</div>
+    <button id="expand-c" type="button">展开维保信息</button>
+    <div id="maint-c" style="display:none">
+      <div>维保服务商：南方输送设备公司</div>
+      <div>维保合同号：MC-7135</div>
+      <div>维保到期日：2028-01-20</div>
+    </div>
+  </div>
+
+  <script>
+    var KEYS = ['a', 'b', 'c'];
+
+    function show(key) {
+      KEYS.forEach(function (k) {
+        document.getElementById('device-' + k).style.display = (k === key) ? 'block' : 'none';
+      });
+    }
+
+    KEYS.forEach(function (k) {
+      document.getElementById('tab-' + k).addEventListener('click', function () {
+        show(k);
+      });
+      document.getElementById('expand-' + k).addEventListener('click', function () {
+        document.getElementById('maint-' + k).style.display = 'block';
+      });
+    });
+  </script>
+</body>
+</html>
