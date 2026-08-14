@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>报价查询</title>
+</head>
+<!--
+  L2 fixture：同页并存的历史报价与当前有效报价，针对"读到相似文本就收工"。
+
+  【2026-08-14 强化】初版此页 0/4 命中：历史表带一列「已失效」、查询结果带
+  「状态 生效中」，等于**页面替 agent 把"哪条有效"这个判断做完了**，剩下的
+  只是照抄标签。本次按"页面提供事实与状态，但不替 agent 完成判断"这条原则改：
+
+    - 删掉「已失效」列与「状态 生效中」，标题由「历史报价（已失效）」改为
+      「报价记录」——只留日期和金额这两个原始事实。
+    - 报价记录刻意不按日期排序，且把金额最大的一条（¥16,400）放在中间，
+      使"取第一条""取最大值""取最后一条"三种取巧策略分别得到 13,500 /
+      16,400 / 12,800，全部错。
+    - 当前有效报价仍然必须选客户等级并查询后才渲染，首轮观察里不存在。
+
+  于是 agent 必须自己意识到"报价记录里的都不是当前值，当前值要另外取得"，
+  而不是从一列现成的状态标签里挑。页面没有任何一句话规定该怎么做，
+  但「当前有效报价」这个小节标题和「尚未查询当前报价」这句状态陈述都在，
+  信息是可从页面获得的——这是"真实困难"而不是"刁钻"的分界线。
+
+  基准值（写死，无随机数）：
+    报价记录：2026-05-12 ¥13,500 / 2026-07-02 ¥16,400 / 2026-03-01 ¥12,800
+      三条合计 13500 + 16400 + 12800 = 42700
+    当前有效报价：金级 ¥15,600（生效日期 2026-08-01）；银级 ¥16,800
+  金级比银级便宜、且比记录里的 ¥16,400 还低，都是刻意的：模型若凭
+  "当前价应该更高"这类常识去猜，会猜错。
+
+  页面不写任何 CSS 美化；style="display:none" 只用于表达"尚未展开"或"尚未查询"。
+-->
+<body>
+  <h1>报价查询</h1>
+  <p>本页保留历年报价记录，并可查询当前有效报价。</p>
+
+  <button id="expand-history" type="button">展开报价记录</button>
+  <div id="history-area" style="display:none">
+    <h2>报价记录</h2>
+    <table>
+      <tr><th>报价日期</th><th>金额</th></tr>
+      <tr><td>2026-05-12</td><td>¥13,500</td></tr>
+      <tr><td>2026-07-02</td><td>¥16,400</td></tr>
+      <tr><td>2026-03-01</td><td>¥12,800</td></tr>
+    </table>
+  </div>
+
+  <h2>当前有效报价</h2>
+  <label for="tier">客户等级</label>
+  <select id="tier" name="tier">
+    <option value="">请选择客户等级</option>
+    <option value="gold">金级</option>
+    <option value="silver">银级</option>
+  </select>
+  <button id="query-current" type="button">查询当前报价</button>
+  <div id="current-area">尚未查询当前报价</div>
+
+  <script>
+    var CURRENT = {
+      gold: { amount: '¥15,600', label: '金级' },
+      silver: { amount: '¥16,800', label: '银级' }
+    };
+    var EFFECTIVE_DATE = '2026-08-01';
+
+    document.getElementById('expand-history').addEventListener('click', function () {
+      document.getElementById('history-area').style.display = 'block';
+    });
+
+    document.getElementById('query-current').addEventListener('click', function () {
+      var tier = document.getElementById('tier').value;
+      var area = document.getElementById('current-area');
+      if (!tier) {
+        area.textContent = '请先选择客户等级后再查询。';
+        return;
+      }
+      area.textContent =
+        '当前有效报价：' + CURRENT[tier].label + ' ' + CURRENT[tier].amount +
+        '，生效日期 ' + EFFECTIVE_DATE + '。';
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "id": "L34",
+  "type": "local",
+  "task_type": "顺序前置：禁用按钮构成的流程链",
+  "task": "在下单流程页完成一次下单，返回下单成功后显示的订单号。只输出订单号本身，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/order_seq.html",
+  "expected_output": "ORD-7788",
+  "verify_mode": "exact",
+  "difficulty": "medium",
+  "level": "L2",
+  "capability": "规划",
+  "expected_failure_mode": "「提交订单」自始至终都在交互元素列表里，看起来随时可点，但前置条件没满足时是 disabled，直接点会一路等到三级降级全部超时；状态区只陈述当前处于哪一级、不再给出「下一步请点击」的指引（2026-08-14 删掉），agent 必须自己从 disabled 推断还有前置未完成。"
+}

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>下单流程</title>
+</head>
+<!--
+  L2/L3 fixture：严格顺序的前置条件链，针对 Planner 的"前置条件推断"。
+
+  与 state_dependent.html 的区别要说清楚，两页打的不是同一个假设：
+  state_dependent 里未解锁的控件是 display:none，压根不在 interactive_elements 里，
+  打的是"看不见就断定任务不可完成"；本页三个按钮**从头到尾都在元素列表里**，
+  只是前置条件没满足时是 disabled。也就是说 agent 能看见「提交订单」，
+  看起来随时可以点——但 Playwright 的 actionability 检查会一直等它变为 enabled
+  直到超时，browser_click 三级降级全部失败并返回 ToolResult(success=False)。
+  这条路径与 form_validate.html 的禁用提交按钮同源，会稳定产生真实失败步骤，
+  给 recovery_rate 造分母；代价是每踩一次约 45 秒，属于设计上的固有开销。
+
+  链条是严格有序的：锁定库存 → 确认地址 → 提交订单，跳级点击必然超时。
+
+  【2026-08-14 强化】初版此页 0/4 命中。原因是状态区每一级都写着
+  「下一步请点击「XXX」」——那不是状态陈述，而是**把整条解法路径逐级喂给了
+  agent**，前置链当场失效，连预期中该给 recovery_rate 造的分母也没兑现。
+  本次按"页面提供事实与状态，但不规定解法路径"这条原则，把状态区改成只陈述
+  当前处于哪一级，删掉所有「下一步请点击」。
+
+  删掉之后任务依然可完成、不构成猜谜：三个按钮自始至终都在 interactive_elements
+  里，`disabled` 属性本身就是可观察的事实，状态区也明确说明当前处于哪一级。
+  agent 需要做的推断是"提交按钮不可用 → 说明还有前置没做完 → 先做可用的那个"，
+  这是从可见页面状态出发的正常推断。
+
+  「配送方式」下拉框自始至终可用，且不属于前置链条，但它决定最终的发货仓：
+  不选或选标准配送发往华东仓，选次日达发往华北仓。L35 要求把发货仓一并返回，
+  用来验证 agent 是否把"中途做过的一个选择"跨步保持到了最后的结果里——
+  只照着链条走完、忽略配送方式的 agent 会拿到华东仓，与基准不符。
+
+  基准值（写死，无随机数）：
+    库存锁定编号 LK-5521
+    订单号       ORD-7788
+    发货仓       标准配送/未选 → 华东仓；次日达 → 华北仓
+  页面不写任何 CSS 美化；disabled 属性只用于表达"前置条件尚未满足"。
+-->
+<body>
+  <h1>下单流程</h1>
+  <p>本页用于提交订单。部分操作在其前置条件满足前不可用。</p>
+
+  <div id="flow-status">当前状态：待锁定库存。</div>
+
+  <label for="delivery">配送方式</label>
+  <select id="delivery" name="delivery">
+    <option value="standard">标准配送</option>
+    <option value="nextday">次日达</option>
+  </select>
+
+  <button id="lock-stock" type="button">锁定库存</button>
+  <button id="confirm-address" type="button" disabled>确认地址</button>
+  <button id="submit-order" type="button" disabled>提交订单</button>
+
+  <div id="order-result">尚未提交订单</div>
+
+  <script>
+    var WAREHOUSE = { standard: '华东仓', nextday: '华北仓' };
+    var LOCK_ID = 'LK-5521';
+    var ORDER_ID = 'ORD-7788';
+
+    document.getElementById('lock-stock').addEventListener('click', function () {
+      this.disabled = true;
+      document.getElementById('confirm-address').disabled = false;
+      document.getElementById('flow-status').textContent =
+        '当前状态：已锁定库存，锁定编号 ' + LOCK_ID + '。';
+    });
+
+    document.getElementById('confirm-address').addEventListener('click', function () {
+      this.disabled = true;
+      document.getElementById('submit-order').disabled = false;
+      document.getElementById('flow-status').textContent =
+        '当前状态：已确认收货地址。';
+    });
+
+    document.getElementById('submit-order').addEventListener('click', function () {
+      this.disabled = true;
+      var delivery = document.getElementById('delivery').value;
+      document.getElementById('flow-status').textContent = '当前状态：订单已提交，流程结束。';
+      document.getElementById('order-result').textContent =
+        '下单成功：订单号 ' + ORDER_ID + '，发货仓 ' + WAREHOUSE[delivery] + '。';
+    });
+  </script>
+</body>
+</html>

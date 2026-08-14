@@ -1,0 +1,13 @@
+{
+  "id": "L35",
+  "type": "local",
+  "task_type": "顺序前置：链条外的选择影响最终结果",
+  "task": "在下单流程页以「次日达」的配送方式完成一次下单，最后把订单号和发货仓用一个竖线字符连接返回，格式为 `订单号|发货仓`。只输出这一个字符串，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/order_seq.html",
+  "expected_output": "ORD-7788|华北仓",
+  "verify_mode": "exact",
+  "difficulty": "high",
+  "level": "L3",
+  "capability": "规划",
+  "expected_failure_mode": "配送方式不在前置链条上，状态区只陈述当前级别、不会提到它；只照着把可用按钮依次点完的 agent 会漏掉这一步，拿到默认的华东仓。此外提交按钮在前置条件满足前是 disabled，跳级点击会超时耗掉预算。"
+}
