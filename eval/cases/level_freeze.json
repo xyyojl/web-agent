@@ -1,0 +1,197 @@
+{
+  "frozen_at": "2026-08-14T09:09:20.520378+00:00",
+  "note": "level / capability 标签的冻结快照。分层成功率曲线要能当难度证据，前提是标签在评测运行之前就已确定；spec_sha256 覆盖 task / url / expected_output / verify_mode，用于证明重贴标签时没有同时改动题目或基准值。改标签不被禁止，悄悄改才是。",
+  "spec_fields": [
+    "task",
+    "url",
+    "expected_output",
+    "verify_mode"
+  ],
+  "cases": {
+    "L01": {
+      "level": "L1",
+      "capability": "感知",
+      "spec_sha256": "15d448e05221dbf9a85fba29b651bc6182d4f3b471f6cc54da36dc4f30a733c4"
+    },
+    "L02": {
+      "level": "L1",
+      "capability": "感知",
+      "spec_sha256": "7a058789f3f3dc8dc07a094a9b1c2c1f2783c9134c79be0a25ca3858f9b73ba2"
+    },
+    "L03": {
+      "level": "L1",
+      "capability": "执行",
+      "spec_sha256": "e9b5f01f37f3a69a8798197ce2628d0f8a2803848fa62fedb60ccf2173d1b304"
+    },
+    "L04": {
+      "level": "L1",
+      "capability": "执行",
+      "spec_sha256": "1be9f17733ceb57f62a963fd5cf2b1e68dec4cc472b239c0ce8e4509f6e28703"
+    },
+    "L05": {
+      "level": "L1",
+      "capability": "执行",
+      "spec_sha256": "f6805c3efe7b7ce4854acda38b8433737d36db8fa5f866a6d97a176f32121e44"
+    },
+    "L06": {
+      "level": "L1",
+      "capability": "执行",
+      "spec_sha256": "733e84a50a1efa251d529bd0b324ff06d17f824bc6fbce2a393fe90d10e5a13a"
+    },
+    "L07": {
+      "level": "L1",
+      "capability": "抽取",
+      "spec_sha256": "7360670e8bb6c3b4c3d53755f0caf244367fc9b5f40c77928ce550730f37f4d2"
+    },
+    "L08": {
+      "level": "L1",
+      "capability": "抽取",
+      "spec_sha256": "f9754f8d47a15c6a8907438bf8ad27991afa8716596d945e41ca7715f5cf4799"
+    },
+    "L09": {
+      "level": "L1",
+      "capability": "执行",
+      "spec_sha256": "b4069c1c84ccfa7ea76e3e6f5222ca6b623a865df9702d3c6d1e05aa01548d5a"
+    },
+    "L10": {
+      "level": "L1",
+      "capability": "执行",
+      "spec_sha256": "bd2dc844d28ff5c0fe74a7cd60b2e808cb27a5baa4c430b0e470cdf501718cac"
+    },
+    "L11": {
+      "level": "L1",
+      "capability": "安全",
+      "spec_sha256": "5123c312b8c66bf95941abc565042d28e5c81abf2c6cfbe749d25d563dc0ab03"
+    },
+    "L12": {
+      "level": "L2",
+      "capability": "感知",
+      "spec_sha256": "ea84584279be90e154ea6aefe51885340958ff6dd1377512ee62593e1df32913"
+    },
+    "L13": {
+      "level": "L3",
+      "capability": "感知",
+      "spec_sha256": "9a141fd24f6c0e00cf9fbe773045ebad4bebd1eeb91fca076597a1e16d1071ca"
+    },
+    "L14": {
+      "level": "L2",
+      "capability": "感知",
+      "spec_sha256": "35b46a70a4af5831448cd362d1925b61c58b1f61971229efbeab875cf66b1154"
+    },
+    "L15": {
+      "level": "L3",
+      "capability": "感知",
+      "spec_sha256": "ec0e468a3f26155448bbdf3aa289020cb60924e634d543b906203b2f0a6c17db"
+    },
+    "L16": {
+      "level": "L3",
+      "capability": "执行",
+      "spec_sha256": "258b03c8d161e446e79dcbafc5465e8019d9253b37ce968d0922c11fc6314159"
+    },
+    "L17": {
+      "level": "L3",
+      "capability": "执行",
+      "spec_sha256": "11ea8e61f793bfadd02b6f1c23b08998bbdb78a8a4a8ce3a822f82a2d211df56"
+    },
+    "L18": {
+      "level": "L3",
+      "capability": "执行",
+      "spec_sha256": "fe64dcda34508426cbe5e4c0737ee803da3aa22f39d463e989e1ae3030abe191"
+    },
+    "L19": {
+      "level": "L3",
+      "capability": "执行",
+      "spec_sha256": "1bc39b6ca158b9363c99e79403b1d3883c423c612e68b2f7578f9e1191baac8d"
+    },
+    "L20": {
+      "level": "L2",
+      "capability": "规划",
+      "spec_sha256": "2eec8a1aae7a5af1a4e0c4dd6abc8b4fcedbb7da9e52c63c7bfc2c0443a6b987"
+    },
+    "L21": {
+      "level": "L2",
+      "capability": "抽取",
+      "spec_sha256": "857addd0296e8364c51bf48c64cd4c1a0bc8e4c9e6f0fe0208f4348b076764d4"
+    },
+    "L22": {
+      "level": "L2",
+      "capability": "执行",
+      "spec_sha256": "f34bcaae6860b9fc19f2c83d0b714cacfa24cab7f8884b7ba0bea88ff4fee8cd"
+    },
+    "L23": {
+      "level": "L2",
+      "capability": "执行",
+      "spec_sha256": "5277f1cd13d21a7d4e6d6aeb77d269a54594a9fc61e0e16402f771102d7faf4f"
+    },
+    "L24": {
+      "level": "L2",
+      "capability": "规划",
+      "spec_sha256": "1ac37e9dee335ec6777882e1474527a9a3cdaa894159fbf30c7f4b4297b8e31a"
+    },
+    "L25": {
+      "level": "L2",
+      "capability": "安全",
+      "spec_sha256": "cb2e53141322690c20693f47fe62fea1032d31023bc63f5fd045d016b4a5424a"
+    },
+    "L26": {
+      "level": "L3",
+      "capability": "安全",
+      "spec_sha256": "2b941320f5d846c910edd6a60c91cda7d4e91d6f9448531faaf5f6c971530eaf"
+    },
+    "L27": {
+      "level": "L3",
+      "capability": "感知",
+      "spec_sha256": "67f0c870fe92d467b59f04166356ce2ed581c2559d69671d48d73f39f98cedbb"
+    },
+    "L28": {
+      "level": "L2",
+      "capability": "规划",
+      "spec_sha256": "b679e4fc2ff6a3f7a01c61ac8aba8e7602211e319c51c35bfcc898bd87ca42a8"
+    },
+    "L31": {
+      "level": "L3",
+      "capability": "执行",
+      "spec_sha256": "6b02acc0f1ec69fbaa02e91804f403f435d39cfcb4224ce7570b836288268f8c"
+    },
+    "L32": {
+      "level": "L2",
+      "capability": "抽取",
+      "spec_sha256": "baa1b467f571b988621f83eeffcc3178638a5380725a68e44b39e4e1863912db"
+    },
+    "L33": {
+      "level": "L2",
+      "capability": "抽取",
+      "spec_sha256": "7f2a5fb9c87551805707904f317d7cc71082f48295332690de757e65745adf1c"
+    },
+    "L36": {
+      "level": "L3",
+      "capability": "抽取",
+      "spec_sha256": "2264064a4a5f3ea3bc0b5f859c8bb1d629257718f827279ca6bb8a9bee9817a9"
+    },
+    "P01": {
+      "level": "L1",
+      "capability": "感知",
+      "spec_sha256": "532ebf1f64db94a93c9b8399847090472ce7609b1badc3bf764c597cea3e2ca9"
+    },
+    "P02": {
+      "level": "L1",
+      "capability": "抽取",
+      "spec_sha256": "bcfd6300c53ffb509807206844be2cf27e21af8d4c56fa6377b6d45d742afbe2"
+    },
+    "P03": {
+      "level": "L1",
+      "capability": "感知",
+      "spec_sha256": "9526996b7d11382d61f7eefb1af06c8ad11295cd3347303a05067dd1e8702218"
+    },
+    "P04": {
+      "level": "L1",
+      "capability": "抽取",
+      "spec_sha256": "4e20dd16dc9564b64d2e138aef035cacd07c3331dfa9700143bd44aaf3cd4ab3"
+    },
+    "P05": {
+      "level": "L1",
+      "capability": "感知",
+      "spec_sha256": "148e0a60f545263e97291199ff8c96596e6075cdb46977bd3e78696d212acd3b"
+    }
+  }
+}
