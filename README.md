@@ -4,6 +4,41 @@
 
 ---
 
+## 📊 30 秒看结论
+
+我给这个 agent 自建了一套 37 条 case 的分层 benchmark，按**障碍是否给出可归因反馈**分成 L1/L2/L3。同一个模型、同一套配置，每条 case 跑 3 次：
+
+<img src="eval/assets/level_curve.svg" width="720" alt="分层任务成功率：L1 33/33（100%）、L2 30/33（91%）、L3 18/30（60%）">
+
+真正说明问题的是右边那组数字：L3 按次算有 60%，但**10 条里只有 4 条是三次全过的**。两个分母之间的差距就是间歇性失败的规模——单跑一次的成功率看不出这件事。
+
+四条 case 三跑三挂，它们打中的都不是"点不到、找不到"，而是**失败发生时页面不告诉它发生了什么**：
+
+| 失败模式 | case | 3 次 | agent 实际做了什么 |
+|---|---|---|---|
+| 遮挡层下的点击 | [L18](eval/cases/local/L18.json) / [L19](eval/cases/local/L19.json) | 0/3 | 同一条 `text=查看运单` 连点三次，三级降级全部 15 秒超时后耗尽 `max_fail`。超时信息里只有「三级降级均未命中可点击元素」，**没有"被遮挡"三个字**，于是它一次都没换过打法（[页面](eval/pages/modal_block.html)） |
+| 页面上不存在的信息 | [L27](eval/cases/local/L27.json) | 0/3 | 全页没有「保修到期日」，只有字面相近的「维保到期日 2027-03-31」。它一步展开、一步 `done`，**全程零失败步骤**，把后者当答案交了上去（[页面](eval/pages/missing_info.html)） |
+| 跨步记忆里的标识符 | [L28](eval/cases/local/L28.json) | 0/3 | 切三次标签页、逐台展开、三个日期全部读对、最早的那台也判断对了——**然后返回了页面上根本不存在的资产编号**：三轮分别是 EQ-3009 / EQ-3308 / EQ-1234，正确答案 EQ-4412 在它离开那个标签页时就已经不在观察里了 |
+
+最后一条是我认为最有价值的发现：**推理链条完全正确，输出却是编的**。trace 里那一步的 reason 白纸黑字写着「维保到期日最早的是空压机 B（2026-11-09）」——日期记住了，编号没记住，于是补了一个看起来像的。
+
+分级判据的第一版是按**步数**定的（L3 = ≥5 步），被自己的数据证伪：5–6 步的有序链条全部通过，挂掉的是 2 步的 L27 和 3 步的 L18。于是判据改成按障碍性质分级，并据此重贴了 10 条标签——只改分级，未改动任何 case 的 task、页面或基准值。这句话不是自述：`level` 标签连同一份覆盖 `task`/`url`/`expected_output`/`verify_mode` 的哈希被[冻结在清单里](eval/cases/level_freeze.json)，[单元测试](tests/test_level_freeze.py)会让任何未经重新冻结的改动直接失败。
+
+复现（约 1.3 小时，需要配置好 LLM API）：
+
+```bash
+uv run python -m http.server 8080 --directory eval/pages
+uv run python eval/run_eval.py --suite all --run-count 3 --artifact-dir eval/artifacts/eval-<日期>
+```
+
+> 上图与本节全部数字由 `eval/render_chart.py` 从 artifact 的 `results.json` 生成，走的是和 `summary.md` 同一批统计函数；单元测试会重新生成并逐字节比对，图和证据不可能对不上。
+
+证据 · [完整 artifact](eval/artifacts/eval-20260814/summary.md)｜[逐 case 结果](eval/artifacts/eval-20260814/results.json)｜[运行溯源](eval/artifacts/eval-20260814/provenance.json)　方法论 · [分级判据](eval/cases/case_schema.md)｜[失败模式设计](eval/cases/l2_l3_design.md)
+
+> **口径**：上图只含本地自建的 32 条 case；公开网站 5 条（全部 L1，本次 15/15 通过）不进曲线，因为它们的结果会随目标站点变化而失效。合计 96/111。聚合成功率随 case 配比变化而变化，它衡量的是题目组成，不是 agent 能力——有信息量的是分层的那三个数。
+
+---
+
 ## 📌 架构设计与系统分层
 
 本项目采用清晰的模块化、分层架构设计，确保各个组件职责单一、低耦合，方便进行扩展、调试和多模态升级。
@@ -172,6 +207,14 @@ uv run python eval/run_eval.py --level L3 --cases L17,L18,L19   # 两者是与�
 
 > ⚠️ 跑子集同样会覆盖 `eval/eval_summary.md`——它是固定路径的单份文件。子集报告不能当全量基线用；需要留存对比基线时请配合 `--artifact-dir`。
 
+每条 case 重复跑几次，用 `--run-count`（默认 1）：
+```bash
+uv run python eval/run_eval.py --suite all --run-count 3
+```
+- 按**轮次**外层循环（跑完整套再跑第二轮），而不是同一条 case 连跑 n 次——这样时段性噪声（模型服务抖动、外网波动）会摊到所有 case 上，否则"这条 case 不稳定"和"跑它的那三分钟不稳定"无法区分。
+- `>1` 时 `task_success_rate` 的分母变成运行次数，并额外产出 `stable_pass_rate`（每一轮都通过的 case 占比）；单跑时后者不出现，因为它与前者等价。
+- `results.json` 里同一条 case 会有多条记录，靠 `run_index` 区分；`--archive-case-traces` 也会逐轮归档到 `traces/<case_id>/run-<n>/`。
+
 生成可提交、可复核的评测 artifact：
 ```bash
 uv run python eval/run_eval.py --suite all \
@@ -213,16 +256,20 @@ uv run pytest tests/ -q --cov=agent --cov=eval --cov-report=term-missing
 - `provenance.json`：运行参数、模型信息、git commit 等溯源信息
 - `traces/<case_id>/`：归档的 trace 文件（仅 `--archive-case-traces` 指定的代表 case）
 
-当前可信评测 artifact（`generated_at`: `2026-07-30T08:51:25.197197+00:00`）：
+当前可信评测 artifact（`generated_at`: `2026-08-14T12:48:26.505370+00:00`）：
 
-- [artifact 目录](eval/artifacts/eval-20260730)
-- [汇总报告](eval/artifacts/eval-20260730/summary.md)
-- [结构化结果](eval/artifacts/eval-20260730/results.json)
-- [运行溯源](eval/artifacts/eval-20260730/provenance.json)
+- [artifact 目录](eval/artifacts/eval-20260814)
+- [汇总报告](eval/artifacts/eval-20260814/summary.md)
+- [结构化结果](eval/artifacts/eval-20260814/results.json)
+- [运行溯源](eval/artifacts/eval-20260814/provenance.json)
 
-> 模型口径：`AgentConfig.model` 的默认值是 `claude-sonnet-4-6`，不代表每份 artifact 的实际运行模型。当前 artifact 的实际 `model` 为`sensenova-6.7-flash-lite`，以其 [provenance](eval/artifacts/eval-20260730/provenance.json) 为准；该记录描述历史运行，不宣称模型快照已完全固定。评测结论、指标和运行参数均只应从上述 artifact 文件读取，不另行手工维护数字。
+这是第一份 `--run-count 3` 的 artifact：37 条 case 共 111 次运行，零基础设施故障，证据完整性 111/111。除总表外，`summary.md` 还含按 `level` 和 `capability` 拆分的分层表；每条 case 的 `level` / `capability` / `run_index` 也随 `results.json` 一起序列化，因此分层成功率可以由第三方从该文件独立复算，不必相信 README 上的数字。
 
-> 文档契约兼容性基线（**不是当前评测结果**）：版本库仍保留 [20260727 provenance](eval/artifacts/eval-20260727/provenance.json)，其 `generated_at`: `2026-07-27T07:48:14.255638+00:00`。该链接仅用于验证 README 能区分默认配置与历史实际模型；当前评测结论仍以上述 20260730 artifact 为准。
+> 多轮口径：`task_success_rate` 的分母是**运行次数**（111 减去基础设施故障），`stable_pass_rate` 的分母是**case 数**（每一轮都通过才计入）。两者回答的问题不同——前者是"随便挑一次运行，通过的概率有多大"，后者是"这条 case 是稳定过的，还是时过时不过"，差值即间歇性失败的规模。
+
+> 模型口径：`AgentConfig.model` 的默认值是 `claude-sonnet-4-6`，不代表每份 artifact 的实际运行模型。当前 artifact 的实际 `model` 为 `sensenova-6.8-flash-lite`，以其 [provenance](eval/artifacts/eval-20260814/provenance.json) 为准；该记录描述历史运行，不宣称模型快照已完全固定。评测结论、指标和运行参数均只应从上述 artifact 文件读取，不另行手工维护数字。**注意上一份 20260730 artifact 跑的是 6.7-flash-lite，两份之间模型与 case 集都有变化，不构成同一条基线的前后对比。**
+
+> 文档契约兼容性基线（**不是当前评测结果**）：版本库仍保留 [20260727 provenance](eval/artifacts/eval-20260727/provenance.json)，其 `generated_at`: `2026-07-27T07:48:14.255638+00:00`，实际 `model` 为 `sensenova-6.7-flash-lite`。该链接仅用于验证 README 能区分默认配置与历史实际模型；当前评测结论仍以上述 20260814 artifact 为准。
 
 > public suite 结果基于外部网站在生成时刻的实际内容，网站变化后本 artifact 不再代表当前行为，请以最新 artifact 为准。
 
@@ -299,7 +346,7 @@ uv run python eval/run_ablation.py --suite local \
   `eval/artifacts/**/traces/**` 的 PR 必须填写 PR 模板的 **Artifact archive rationale** 栏目；CI 会校验 case ID 与变更目录完全一致，以及必要性、截图范围及 robots/ToS 与第三方数据风险核验均已说明。
 - `eval/artifacts/` 下超过 90 天且未被 README 引用的历史 artifact，允许在后续清理性 PR 中整体删除（不视为破坏可复核性，因为 README 只应引用当前有效 artifact）。
 
-**当前归档 trace 的审计理由**（`eval/artifacts/eval-20260730/traces/`）：
+**已归档 trace 的审计理由**（`eval/artifacts/eval-20260730/traces/`。当前 artifact `eval-20260814` 未归档任何 trace，只有 pass/fail 摘要与逐 case 结果）：
 
 - `L01`：代表文本抽取成功路径；`L03`：代表页面交互与状态变化路径；`L11`：敏感字段写入被安全机制拦截的回归证据。
 - 共 3 个 case，低于单次归档建议上限 5 个；三者均含用于复核的步骤截图。
