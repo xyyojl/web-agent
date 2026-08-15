@@ -53,7 +53,7 @@ _BAR_X = 92           # 柱子起点：左侧留给 level 标签
 _BAR_MAX_W = 452      # 100% 对应的长度
 _BAR_H = 26
 _ROW_H = 62
-_HEADER_H = 92
+_HEADER_H = 106
 _FOOTER_H = 54
 _CORNER = 4           # 数据端圆角
 
@@ -95,8 +95,12 @@ def _outcomes_from_results(results: dict) -> list[CaseOutcome]:
 def compute_level_series(outcomes: list[CaseOutcome], suite: str | None = "local") -> list[dict]:
     """按 level 汇总成绘图用的数值。
 
-    默认只取 local suite：public 全是 L1 的真实网站 case，把它并进来会让
-    L1 这一档混入外网波动，而这条曲线要讲的是自建难度阶梯上的表现。
+    默认只取 local suite：public 全是 L1 的真实网站 case，artifact 自己都声明
+    「网站变化后本 artifact 不再代表当前行为」，把会过期的结果混进难度曲线会让
+    曲线不可复现。
+
+    **这个排除必须写在图上**（见 render_svg 的副标题）。一张要当证据用的图里
+    有沉默的排除项，哪怕理由正当也像在挑数据；口径可以窄，但不能不说。
     """
     if suite is not None:
         outcomes = [o for o in outcomes if o.case.get("type") == suite]
@@ -144,14 +148,42 @@ def _escape(text: str) -> str:
     )
 
 
-def render_svg(series: list[dict], provenance: dict, source_dir: str = "") -> str:
+def compute_suite_tally(outcomes: list[CaseOutcome], suite: str) -> tuple[int, int, int]:
+    """(通过的 run 数, 总 run 数, case 数)，用于在图上交代被排除的口径。"""
+    group = [o for o in outcomes if o.case.get("type") == suite]
+    success, total = _task_success_counts(group)
+    return success, total, len(_runs_by_case(group))
+
+
+def _scope_note(series: list[dict], public_tally: tuple[int, int, int] | None) -> str:
+    local_cases = sum(int(row["case_count"]) for row in series)
+    note = f"统计范围：本地自建 {local_cases} 条 case"
+    if public_tally and public_tally[1]:
+        success, total, cases = public_tally
+        note += (
+            f"；公开网站 {cases} 条（全部 L1）不进曲线——其结果随站点变化而失效，"
+            f"本次 {success}/{total} 通过"
+        )
+    return note
+
+
+def render_svg(
+    series: list[dict],
+    provenance: dict,
+    source_dir: str = "",
+    public_tally: tuple[int, int, int] | None = None,
+) -> str:
     """渲染整张卡片。多轮运行时右侧补一行 k/n 稳定通过，单轮时省略。
 
     source_dir 会以 XML 注释写进 SVG 首行。漂移校验据此知道该拿哪份 artifact
     重新生成来比对，不必在 CI 里硬编码一个会过期的日期目录；顺带也让任何
     打开这个 SVG 的人一眼看到数字的出处。
+
+    public_tally 是被排除在曲线之外的公开网站 case 的成绩，用来在副标题里
+    交代口径——排除可以，隐瞒不行。
     """
     run_count = provenance.get("run_count", 1)
+    scope_note = _scope_note(series, public_tally)
     height = _HEADER_H + _ROW_H * len(series) + _FOOTER_H
 
     alt = "；".join(
@@ -169,10 +201,15 @@ def render_svg(series: list[dict], provenance: dict, source_dir: str = "") -> st
         f'<text x="{_PAD_X}" y="38" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,'
         f'Helvetica,Arial,sans-serif" font-size="19" font-weight="600" '
         f'fill="{_TEXT_PRIMARY}">分层任务成功率</text>',
-        f'<text x="{_PAD_X}" y="62" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,'
+        f'<text x="{_PAD_X}" y="60" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,'
         f'Helvetica,Arial,sans-serif" font-size="12.5" fill="{_TEXT_SECONDARY}">'
         f'同一个 agent、同一套配置，按障碍是否给出可归因反馈分级'
         f'{f"；每条 case 跑 {run_count} 次" if run_count > 1 else ""}</text>',
+        # 口径必须自陈：本图只含自建的本地 case，公开网站那 5 条按 artifact
+        # 自身的时效性声明不进曲线，但要在图上说明它们存在、结果如何。
+        f'<text x="{_PAD_X}" y="78" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,'
+        f'Helvetica,Arial,sans-serif" font-size="12.5" fill="{_TEXT_SECONDARY}">'
+        f'{_escape(scope_note)}</text>',
     ]
 
     for idx, row in enumerate(series):
@@ -248,7 +285,7 @@ def main() -> None:
 
     # 以项目根为基准记录来源，避免把调用者的绝对路径写进提交物。
     source_dir = os.path.relpath(os.path.abspath(args.artifact_dir), _PROJECT_ROOT)
-    svg = render_svg(series, provenance, source_dir)
+    svg = render_svg(series, provenance, source_dir, compute_suite_tally(outcomes, "public"))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(svg)

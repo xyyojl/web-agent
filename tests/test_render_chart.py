@@ -16,7 +16,9 @@ import pytest
 from eval.render_chart import (
     _PROJECT_ROOT,
     _outcomes_from_results,
+    _scope_note,
     compute_level_series,
+    compute_suite_tally,
     render_svg,
 )
 
@@ -63,6 +65,30 @@ def test_public_suite_excluded_from_curve():
     ]}
     series = compute_level_series(_outcomes_from_results(results))
     assert [(row["success"], row["total"]) for row in series] == [(1, 1)]
+
+
+def test_excluded_public_cases_are_disclosed_on_the_chart():
+    """排除可以，隐瞒不行：被排除的 public case 数量与成绩必须写在图上。
+
+    一张要当证据用的图里有沉默的排除项，哪怕理由正当也像在挑数据。
+    """
+    results = {"cases": [
+        _record("L01", "L1", True),
+        _record("P01", "L1", True, suite="public"),
+        _record("P02", "L1", False, suite="public"),
+    ]}
+    outcomes = _outcomes_from_results(results)
+    note = _scope_note(compute_level_series(outcomes), compute_suite_tally(outcomes, "public"))
+    assert "本地自建 1 条" in note
+    assert "公开网站 2 条" in note and "1/2 通过" in note
+
+
+def test_scope_note_omits_public_clause_when_no_public_cases():
+    """只跑 local 时不该出现一句"公开网站 0 条"的废话。"""
+    results = {"cases": [_record("L01", "L1", True)]}
+    outcomes = _outcomes_from_results(results)
+    note = _scope_note(compute_level_series(outcomes), compute_suite_tally(outcomes, "public"))
+    assert "公开网站" not in note
 
 
 def test_infra_errors_excluded_from_ratio():
@@ -114,8 +140,10 @@ def test_committed_chart_matches_its_source_artifact():
     with open(os.path.join(artifact_dir, "provenance.json"), encoding="utf-8") as f:
         provenance = json.load(f)
 
+    outcomes = _outcomes_from_results(results)
     regenerated = render_svg(
-        compute_level_series(_outcomes_from_results(results)), provenance, match.group(1)
+        compute_level_series(outcomes), provenance, match.group(1),
+        compute_suite_tally(outcomes, "public"),
     )
     assert regenerated == committed, (
         "eval/assets/level_curve.svg 与其来源 artifact 不一致，"

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="346" viewBox="0 0 720 346" role="img" aria-label="分层任务成功率：L1 33/33（100%）；L2 30/33（91%）；L3 18/30（60%）">
+<!-- source: eval/artifacts/eval-20260814 -->
+<title>分层任务成功率</title>
+<desc>L1 33/33（100%）；L2 30/33（91%）；L3 18/30（60%）</desc>
+<rect width="720" height="346" rx="8" fill="#fcfcfb" stroke="#e6e5e0"/>
+<text x="28" y="38" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="19" font-weight="600" fill="#0b0b0b">分层任务成功率</text>
+<text x="28" y="60" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#52514e">同一个 agent、同一套配置，按障碍是否给出可归因反馈分级；每条 case 跑 3 次</text>
+<text x="28" y="78" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12.5" fill="#52514e">统计范围：本地自建 32 条 case；公开网站 5 条（全部 L1）不进曲线——其结果随站点变化而失效，本次 15/15 通过</text>
+<text x="28" y="131" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#0b0b0b">L1</text>
+<rect x="92" y="112" width="452" height="26" rx="4" fill="#eeede8"/>
+<path d="M 92.0 112.0 H 540.0 A 4.0 4.0 0 0 1 544.0 116.0 V 134.0 A 4.0 4.0 0 0 1 540.0 138.0 H 92.0 Z" fill="#2a78d6"/>
+<text x="556.0" y="130" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#0b0b0b">100%</text>
+<text x="92" y="155" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#52514e">33/33 次运行 · 11/11 条稳定通过</text>
+<text x="28" y="193" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#0b0b0b">L2</text>
+<rect x="92" y="174" width="452" height="26" rx="4" fill="#eeede8"/>
+<path d="M 92.0 174.0 H 498.9 A 4.0 4.0 0 0 1 502.9 178.0 V 196.0 A 4.0 4.0 0 0 1 498.9 200.0 H 92.0 Z" fill="#2a78d6"/>
+<text x="514.9" y="192" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#0b0b0b">91%</text>
+<text x="92" y="217" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#52514e">30/33 次运行 · 10/11 条稳定通过</text>
+<text x="28" y="255" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="16" font-weight="600" fill="#0b0b0b">L3</text>
+<rect x="92" y="236" width="452" height="26" rx="4" fill="#eeede8"/>
+<path d="M 92.0 236.0 H 359.2 A 4.0 4.0 0 0 1 363.2 240.0 V 258.0 A 4.0 4.0 0 0 1 359.2 262.0 H 92.0 Z" fill="#2a78d6"/>
+<text x="375.2" y="254" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" font-weight="600" fill="#0b0b0b">60%</text>
+<text x="92" y="279" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" fill="#52514e">18/30 次运行 · 4/10 条稳定通过</text>
+<text x="28" y="326" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" fill="#52514e">generated_at 2026-08-14T12:48:26 · model sensenova-6.8-flash-lite · git 759c12e</text>
+</svg>
