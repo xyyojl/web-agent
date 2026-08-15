@@ -28,6 +28,7 @@ from eval.eval_core import (
     build_results_json,
     compute_group_metrics,
     compute_metrics,
+    render_failure_table,
     render_group_tables,
     compute_raw_metrics,
     load_cases,
@@ -76,7 +77,7 @@ def _agent_result(**overrides) -> AgentResult:
 
 
 def _outcome(*, case=None, agent_result=None, verify_success=True, steps_records=None,
-             crash=None, run_index=1):
+             crash=None, run_index=0):
     outcome = CaseOutcome(case=case or _case(), run_index=run_index)
     outcome.crash_reason = crash
     if agent_result is not None:
@@ -729,16 +730,16 @@ def _run(case_id, level, capability, ok, run_index, fail_reason=None):
 
 def test_single_run_omits_stable_pass_rate():
     """单跑时 stable_pass_rate 与 task_success_rate 等价，不应出现在报告里。"""
-    metrics = compute_metrics([_run("L01", "L1", "感知", True, 1)])
+    metrics = compute_metrics([_run("L01", "L1", "感知", True, 0)])
     assert "stable_pass_rate" not in metrics
 
 
 def test_stable_pass_rate_separates_intermittent_from_stable_failure():
     """0/3 的稳定失败和 2/3 的间歇失败，在 task_success_rate 上无法区分。"""
     outcomes = [
-        *[_run("L01", "L1", "感知", True, r) for r in (1, 2, 3)],
-        *[_run("L22", "L2", "执行", r != 2, r) for r in (1, 2, 3)],
-        *[_run("L18", "L3", "执行", False, r) for r in (1, 2, 3)],
+        *[_run("L01", "L1", "感知", True, r) for r in (0, 1, 2)],
+        *[_run("L22", "L2", "执行", r != 1, r) for r in (0, 1, 2)],
+        *[_run("L18", "L3", "执行", False, r) for r in (0, 1, 2)],
     ]
     metrics = compute_metrics(outcomes)
     # 按 run 计：9 次里过了 5 次；按 case 计：3 条里只有 1 条是每轮都过的。
@@ -752,16 +753,16 @@ def test_duplicate_case_ids_without_run_index_are_not_multi_run():
     判据必须是 runner 显式写入的 run_index，否则 mock 掉 run_one_case、
     让所有 case 返回同一个 outcome 的测试会被误判成"跑了 N 轮"。
     """
-    outcomes = [_run("L01", "L1", "感知", True, 1) for _ in range(3)]
+    outcomes = [_run("L01", "L1", "感知", True, 0) for _ in range(3)]
     assert "stable_pass_rate" not in compute_metrics(outcomes)
 
 
 def test_group_metrics_infra_errors_excluded_per_level():
     """基础设施故障的排除口径在每一层单独生效，且排除条数就地标出。"""
     outcomes = [
-        _run("L01", "L1", "感知", True, 1),
-        _run("L13", "L3", "感知", False, 1, fail_reason="llm_error: 连续失败 3 次"),
-        _run("L18", "L3", "执行", False, 1),
+        _run("L01", "L1", "感知", True, 0),
+        _run("L13", "L3", "感知", False, 0, fail_reason="llm_error: 连续失败 3 次"),
+        _run("L18", "L3", "执行", False, 0),
     ]
     rows = {row["level"]: row for row in compute_group_metrics(outcomes, "level", ("L1", "L2", "L3"))}
     assert rows["L1"]["task_success_rate"] == "1/1（100%）"
@@ -774,7 +775,7 @@ def test_group_metrics_infra_errors_excluded_per_level():
 def test_group_metrics_skip_empty_groups():
     """一条都没跑到的层直接不出现，而不是渲染成 0/0 的空行。"""
     rows = compute_group_metrics(
-        [_run("L01", "L1", "感知", True, 1)], "level", ("L1", "L2", "L3")
+        [_run("L01", "L1", "感知", True, 0)], "level", ("L1", "L2", "L3")
     )
     assert [row["level"] for row in rows] == ["L1"]
 
@@ -782,23 +783,91 @@ def test_group_metrics_skip_empty_groups():
 def test_group_metrics_all_infra_group_keeps_zero_denominator():
     """某一层全是基础设施故障时不能崩，也不能假装它通过了。"""
     rows = compute_group_metrics(
-        [_run("L13", "L3", "感知", False, 1, fail_reason="open_failed: timeout")],
+        [_run("L13", "L3", "感知", False, 0, fail_reason="open_failed: timeout")],
         "level", ("L1", "L2", "L3"),
     )
     assert rows[0]["task_success_rate"] == "0/0（基础设施故障 1 条未计分）"
 
 
-def test_group_table_skipped_when_single_group():
-    """只有一个 level 的 suite（public 全是 L1）不渲染分层表——一行不成曲线。"""
-    assert render_group_tables([_run("P01", "L1", "感知", True, 1)]) == []
+def test_single_level_suite_still_renders_table_with_a_note():
+    """只有一个 level 的 suite（public 全是 L1）照常渲染，并自陈原因。
+
+    曾经的做法是少于两行就跳过。但在报告里，"缺失"和"遗漏"读者分辨不出来：
+    public 那一节没有分层表，看上去就像数据漏了。口径可以窄，但不能不说。
+    """
+    lines = render_group_tables([_run("P01", "L1", "感知", True, 0)])
+    assert any("分层成功率（level）" in line for line in lines)
+    assert any("不构成对比" in line and "不是数据缺失" in line for line in lines)
+
+
+def test_group_tables_use_a_heading_below_the_suite_heading():
+    """分层表是 suite 小节的下级，标题层级必须体现这层从属关系。"""
+    lines = render_group_tables(
+        [_run("L01", "L1", "感知", True, 0), _run("L18", "L3", "执行", False, 0)]
+    )
+    assert "### 分层成功率（level）" in lines
+    assert not any(line.startswith("## ") for line in lines)
+
+
+def test_failure_rows_group_runs_of_the_same_case():
+    """同一条 case 的多次失败必须相邻，并标出是第几轮。
+
+    运行是轮次外层循环，直接按 outcome 顺序输出会把 L18 的三次失败拆到表格的
+    三个位置——而"这三轮到底哪里不一样"恰恰是多轮运行最该看的东西。
+    """
+    outcomes = [
+        _run(cid, "L3", "执行", False, r)
+        for r in (0, 1, 2) for cid in ("L18", "L19")
+    ]
+    lines = render_failure_table(["local"], {"local": outcomes})
+    case_ids = [line.split("|")[1].strip() for line in lines if line.startswith("| L1")]
+    assert case_ids == ["L18", "L18", "L18", "L19", "L19", "L19"]
+    assert "run_index" in lines[1]
+
+
+def test_failure_table_omits_run_column_for_single_run():
+    """单跑时不该多出一列恒为 0 的 run_index。"""
+    lines = render_failure_table(
+        ["local"], {"local": [_run("L18", "L3", "执行", False, 0)]}
+    )
+    assert "run_index" not in lines[1]
+
+
+def test_case_record_carries_counts_for_recomputing_aggregates():
+    """results.json 必须自足：脱离 traces/ 也能重算聚合指标。
+
+    `traces/` 不进版本库，如果 step_success_rate / recovery_rate /
+    evidence_completeness 只能靠回读 trace 才算得出来，artifact 就不是自足证据。
+    """
+    outcome = _outcome(
+        agent_result=_agent_result(),
+        steps_records=[{"success": True}, {"success": False}],
+    )
+    record = _build_case_record(outcome, "local")
+    assert (record["step_success_count"], record["step_total"]) == (1, 2)
+    assert record["had_failed_step"] is True
+    assert record["verify_mode"] == "exact"
+    assert "evidence_status" in record and "safety_omitted_screenshots" in record
+
+
+def test_results_json_groups_runs_of_the_same_case():
+    """同一条 case 的多次运行在 results.json 里必须相邻，查一条不用全文搜索。"""
+    outcomes = [
+        _run(cid, "L3", "执行", True, r)
+        for r in (0, 1, 2) for cid in ("L18", "L19")
+    ]
+    records = build_results_json({"local": outcomes})["cases"]
+    assert [(r["case_id"], r["run_index"]) for r in records] == [
+        ("L18", 0), ("L18", 1), ("L18", 2), ("L19", 0), ("L19", 1), ("L19", 2),
+    ]
 
 
 def test_level_rows_sum_to_total_metrics():
     """分层数字必须加得回总表，否则两套口径就已经漂移了。"""
     outcomes = [
-        *[_run("L01", "L1", "感知", True, r) for r in (1, 2, 3)],
-        *[_run("L22", "L2", "执行", r != 2, r) for r in (1, 2, 3)],
-        *[_run("L18", "L3", "执行", False, r) for r in (1, 2, 3)],
+        *[_run("L01", "L1", "感知", True, r) for r in (0, 1, 2)],
+        *[_run("L22", "L2", "执行", r != 1, r) for r in (0, 1, 2)],
+        *[_run("L18", "L3", "执行", False, r) for r in (0, 1, 2)],
     ]
     rows = compute_group_metrics(outcomes, "level", ("L1", "L2", "L3"))
     numerators = sum(int(row["task_success_rate"].split("/")[0]) for row in rows)
@@ -873,7 +942,7 @@ def test_build_provenance_contains_all_required_fields():
     }
     assert required.issubset(provenance.keys())
     assert provenance["git_dirty"] is True
-    assert provenance["artifact_format_version"] == 1
+    assert provenance["artifact_format_version"] == 2
 
 
 def test_render_artifact_summary_includes_baselines_section():

@@ -77,7 +77,7 @@ def _outcome_from_record(record: dict, case: dict) -> CaseOutcome:
         case=case,
         agent_result=record.get("agent_result"),
         verify_result=record.get("verify_result"),
-        run_index=record.get("run_index", 1),
+        run_index=record.get("run_index", 0),
     )
     outcome.crash_reason = record.get("crash_reason")
     return outcome
@@ -153,7 +153,7 @@ def build_rows(artifact_dir: str) -> list[dict]:
 
         rows.append({
             "case_id": case_id,
-            "run": str(record.get("run_index", 1)),
+            "run_index": str(record.get("run_index", 0)),
             "k_n": f"{passed}/{len(siblings)}",
             "level": record.get("level") or "—",
             "失败类型": outcome.failure_kind or "—",
@@ -166,17 +166,17 @@ def build_rows(artifact_dir: str) -> list[dict]:
             "一句话现象": _phenomenon(outcome, step_records),
         })
 
-    rows.sort(key=lambda row: (row["case_id"], int(row["run"])))
+    rows.sort(key=lambda row: (row["case_id"], int(row["run_index"])))
     return rows
 
 
 _COLUMNS = (
-    "case_id", "run", "k/n", "level", "失败类型", "expected_failure_mode",
+    "case_id", "run_index", "k/n", "level", "失败类型", "expected_failure_mode",
     "expected_output", "本地 trace（不入库）", "实际 output", "失败步号",
     "最后一个 action 及 reason", "一句话现象", "分诊结论", "failure_id", "根因猜测",
 )
 _ROW_KEYS = (
-    "case_id", "run", "k_n", "level", "失败类型", "expected_failure_mode",
+    "case_id", "run_index", "k_n", "level", "失败类型", "expected_failure_mode",
     "expected_output", "trace", "实际 output", "失败步号",
     "最后一个 action 及 reason", "一句话现象",
 )

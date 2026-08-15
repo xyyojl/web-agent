@@ -41,15 +41,15 @@ def _artifact(tmp_path, records, **provenance_overrides):
 
 def test_one_row_per_failing_run_not_per_case(tmp_path):
     """0/3 的 case 占三行——三轮的现象常常不同，压成一行必然失真。"""
-    records = [_record("L18", r, False) for r in (1, 2, 3)]
+    records = [_record("L18", r, False) for r in (0, 1, 2)]
     rows = build_rows(_artifact(tmp_path, records))
-    assert [row["run"] for row in rows] == ["1", "2", "3"]
+    assert [row["run_index"] for row in rows] == ["0", "1", "2"]
     assert all(row["k_n"] == "0/3" for row in rows)
 
 
 def test_passing_runs_excluded_but_counted_in_k_n(tmp_path):
     """通过的那一轮不占行，但必须体现在 k/n 里，否则看不出是间歇失败。"""
-    records = [_record("L27", 1, False), _record("L27", 2, False), _record("L27", 3, True)]
+    records = [_record("L27", 0, False), _record("L27", 1, False), _record("L27", 2, True)]
     rows = build_rows(_artifact(tmp_path, records))
     assert len(rows) == 2
     assert all(row["k_n"] == "1/3" for row in rows)
@@ -57,17 +57,17 @@ def test_passing_runs_excluded_but_counted_in_k_n(tmp_path):
 
 def test_rows_sorted_by_case_then_run(tmp_path):
     """同一 case 的多行必须相邻，人工填 A/B 时才看得出是一组。"""
-    records = [_record("L27", 2, False), _record("L18", 3, False), _record("L27", 1, False)]
+    records = [_record("L27", 1, False), _record("L18", 2, False), _record("L27", 0, False)]
     rows = build_rows(_artifact(tmp_path, records))
-    assert [(row["case_id"], row["run"]) for row in rows] == [
-        ("L18", "3"), ("L27", "1"), ("L27", "2"),
+    assert [(row["case_id"], row["run_index"]) for row in rows] == [
+        ("L18", "2"), ("L27", "0"), ("L27", "1"),
     ]
 
 
 def test_verdict_columns_are_left_blank(tmp_path):
     """分诊结论 / failure_id / 根因猜测 三列必须留空由人填。"""
     md = render_markdown(
-        build_rows(_artifact(tmp_path, [_record("L18", 1, False)])),
+        build_rows(_artifact(tmp_path, [_record("L18", 0, False)])),
         "eval/artifacts/eval-20260814",
         {"generated_at": "2026-08-14T09:15:22+00:00", "run_count": 3},
     )
@@ -77,7 +77,7 @@ def test_verdict_columns_are_left_blank(tmp_path):
 
 def test_existing_file_is_never_overwritten(tmp_path, monkeypatch, capsys):
     """重跑不得冲掉手工填写的内容——已存在就写 .new 旁路文件。"""
-    artifact_dir = _artifact(tmp_path, [_record("L18", 1, False)])
+    artifact_dir = _artifact(tmp_path, [_record("L18", 0, False)])
     out_path = tmp_path / "triage.md"
     out_path.write_text("# 已经人工填过 A/B 的版本", encoding="utf-8")
 

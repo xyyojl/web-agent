@@ -52,10 +52,10 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     _METRIC_ORDER,
     _SUITE_LABELS,
     _get_git_info,
-    _output_constraint_note,
     compute_metrics,
     load_cases,
     redact_outcome_failure_fields,
+    render_failure_table,
     render_group_tables,
     resolve_suites,
     run_one_case,
@@ -129,34 +129,11 @@ def _render_summary_md(
         group_lines = render_group_tables(all_outcomes[suite])
         if group_lines:
             lines.append("")
-            lines.append(f"### {_SUITE_LABELS[suite]}")
+            lines.append(f"## {_SUITE_LABELS[suite]}")
             lines.extend(group_lines)
 
     lines.append("")
-    lines.append("## 失败任务")
-    lines.append("| Case ID | 计分 | 失败类型 | 任务 | fail_reason | 最后截图 |")
-    lines.append("|---------|------|---------|------|-------------|---------|")
-
-    failed_rows = []
-    violation_ids: list[str] = []
-    for suite in suites_present:
-        for outcome in all_outcomes[suite]:
-            if outcome.succeeded:
-                continue
-            case_id = outcome.case.get("id", "?")
-            task, fail_reason = redact_outcome_failure_fields(outcome)
-            # 基础设施故障仍然逐条列出，只是标明它没进 task_success_rate 的
-            # 分母——排除是为了让难度结论稳定，不是为了让失败从报告里消失。
-            scored = "否" if outcome.is_infra_error else "是"
-            if outcome.is_output_constraint_violation:
-                violation_ids.append(case_id)
-            failed_rows.append(
-                f"| {case_id} | {scored} | {outcome.failure_kind} | {task} "
-                f"| {fail_reason} | {outcome.last_screenshot} |"
-            )
-
-    lines.extend(failed_rows if failed_rows else ["| - | - | 无失败任务 | - | - | - |"])
-    lines.extend(_output_constraint_note(violation_ids))
+    lines.extend(render_failure_table(suites_present, all_outcomes))
     return "\n".join(lines) + "\n"
 
 
@@ -236,9 +213,10 @@ async def _run_suite(
     if cases is None:
         cases = load_cases(CASE_DIRS[suite])
     outcomes: list[CaseOutcome] = []
-    for run_idx in range(1, run_count + 1):
+    for run_idx in range(run_count):
         if run_count > 1:
-            logger.info("suite=%s 第 %d/%d 轮开始", suite, run_idx, run_count)
+            # run_index 从 0 起序列化，但日志按人类习惯显示第 1..n 轮。
+            logger.info("suite=%s 第 %d/%d 轮开始", suite, run_idx + 1, run_count)
         for idx, case in enumerate(cases):
             case_id = case.get("id", "?")
 
@@ -263,7 +241,7 @@ async def _run_suite(
             # 付费模型保持默认 case_delay=0，此分支不会执行。
             # 轮次之间同样要等——跨轮的第一条 case 紧跟着上一轮最后一条，
             # 对限流来说和普通的相邻 case 没有区别。
-            is_last = run_idx == run_count and idx == len(cases) - 1
+            is_last = run_idx == run_count - 1 and idx == len(cases) - 1
             if config.case_delay > 0 and not is_last:
                 logger.info(
                     "case_delay=%.0fs：等待 %.0f 秒后运行下一个 case（可通过 WEBAGENT_CASE_DELAY=0 关闭）",

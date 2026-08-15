@@ -41,7 +41,8 @@ from agent.privacy import extract_sensitive_values, redact_data, redact_text
 logger = logging.getLogger(__name__)
 
 # DS-R3: Artifact 序列化相关常量
-_ARTIFACT_FORMAT_VERSION = 1
+# 2: run_index 改为 0 起，results.json 记录补齐可重算聚合所需的计数字段。
+_ARTIFACT_FORMAT_VERSION = 2
 
 # suite 标签和指标顺序——run_eval.py 的 eval_summary.md 渲染和
 # eval_core.py 的 artifact summary 渲染共用，避免两处分别定义导致漂移。
@@ -104,10 +105,15 @@ class CaseOutcome:
     agent_result: AgentResult | None = None
     verify_result: VerifyResult | None = None
     step_records: list[dict] = field(default_factory=list)
-    # 第几次运行同一条 case（--run-count > 1 时为 1..n）。单跑时恒为 1，
-    # 所有既有调用方无需感知这个字段。它不参与任何指标计算，只用于让
-    # results.json 的每条记录能被追溯到具体是哪一轮，以及归档时区分目录。
-    run_index: int = 1
+    # 第几次运行同一条 case，**0 起**（--run-count > 1 时为 0..n-1）。
+    # 单跑时恒为 0，所有既有调用方无需感知这个字段。它不参与任何指标计算，
+    # 只用于让 results.json 的每条记录能被追溯到具体是哪一轮，以及归档时区分目录。
+    #
+    # 0 起是为了和仓库里既有的两处对齐：run_ablation.py 的 runs[].run_index
+    # 已经是 0 起，trace.jsonl 的 step 也是 0 起。展示层负责 +1 显示
+    # 「第 N 轮」，序列化层不做这个映射——同一个概念在两份 artifact 里
+    # 用相反的基准，是纯粹的坑。
+    run_index: int = 0
     # 只有 AgentController.run()/Verifier.verify() 之外发生的、完全没被
     # 下层组件兜住的异常才会落到这里；正常的任务失败走 agent_result/
     # verify_result 表达，不算"崩溃"。
@@ -564,8 +570,10 @@ def _is_multi_run(outcomes: list[CaseOutcome]) -> bool:
     判据是 run_index——runner 显式写入的轮次标记，而不是"同一个 case id
     出现了几次"。两者在真实运行里等价，但后者会把"id 重复"误判成"跑了多轮"，
     对上游怎么构造 outcomes 列表做了不该有的假设。
+
+    run_index 从 0 起，所以"跑过第二轮"的判据是 > 0。
     """
-    return any(outcome.run_index > 1 for outcome in outcomes)
+    return any(outcome.run_index > 0 for outcome in outcomes)
 
 
 def _stable_pass_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
@@ -632,11 +640,14 @@ def compute_group_metrics(
     return rows
 
 
-def render_group_tables(outcomes: list[CaseOutcome]) -> list[str]:
+def render_group_tables(outcomes: list[CaseOutcome], heading: str = "###") -> list[str]:
     """渲染 level / capability 两张分层表，返回 markdown 行。
 
-    只有一个 level 的 suite（public 全是 L1）不渲染 level 表——一行的表格
-    不构成"曲线"，只会让报告变长。capability 表同理。
+    即使某个维度只有一个取值也照常渲染，并补一句说明。曾经的做法是少于两行
+    就跳过（"一行不构成曲线"），但在**报告**里，缺失和遗漏读者分辨不出来——
+    public suite 全是 L1，它那一节没有分层表，看上去就像数据漏了。
+    "口径可以窄，但不能不说"这条对报告和对图表同样成立；跳过的规则只适用于
+    图（`render_chart.py` 自己另有取舍），不适用于这里。
     """
     multi_run = _is_multi_run(outcomes)
     lines: list[str] = []
@@ -645,7 +656,7 @@ def render_group_tables(outcomes: list[CaseOutcome]) -> list[str]:
         ("capability", _CAPABILITY_ORDER, "按能力层拆分（capability）"),
     ):
         rows = compute_group_metrics(outcomes, field_name, order)
-        if len(rows) < 2:
+        if not rows:
             continue
         columns = [field_name, "case 数", "run 数", "task_success_rate"]
         keys = [field_name, "case_count", "run_count", "task_success_rate"]
@@ -655,11 +666,66 @@ def render_group_tables(outcomes: list[CaseOutcome]) -> list[str]:
         columns.append("avg_steps")
         keys.append("avg_steps")
         lines.append("")
-        lines.append(f"## {title}")
+        lines.append(f"{heading} {title}")
         lines.append("| " + " | ".join(columns) + " |")
         lines.append("|" + "---|" * len(columns))
         for row in rows:
             lines.append("| " + " | ".join(row[key] for key in keys) + " |")
+        if len(rows) == 1:
+            lines.append("")
+            lines.append(
+                f"> 本 suite 的 case 全部属于 `{rows[0][field_name]}`，"
+                f"该维度上不构成对比——这是 case 集本身的构成，不是数据缺失。"
+            )
+    return lines
+
+
+def render_failure_table(
+    suites_present: list[str], all_outcomes: dict[str, list[CaseOutcome]]
+) -> list[str]:
+    """渲染「失败任务」表。eval_summary.md 与 artifact summary.md 共用。
+
+    行按 (suite, case_id, run_index) 排序，同一条 case 的多次失败因此相邻。
+    运行顺序是轮次外层循环，直接按 outcome 顺序输出会把 L18 的三次失败拆到
+    表格的三个位置，没法对比"这三轮到底哪里不一样"——而那恰恰是多轮运行
+    最该看的东西。多轮时还会多出 run_index 一列，否则读者根本看不出某一行
+    是第几轮。
+    """
+    multi_run = any(_is_multi_run(all_outcomes[suite]) for suite in suites_present)
+    header = ["Case ID"] + (["run_index"] if multi_run else []) + [
+        "计分", "失败类型", "任务", "fail_reason", "最后截图",
+    ]
+    lines = [
+        "## 失败任务",
+        "| " + " | ".join(header) + " |",
+        "|" + "---|" * len(header),
+    ]
+
+    failures: list[CaseOutcome] = [
+        outcome
+        for suite in suites_present
+        for outcome in all_outcomes[suite]
+        if not outcome.succeeded
+    ]
+    failures.sort(key=lambda o: (o.case.get("id", "?"), o.run_index))
+
+    violation_ids: list[str] = []
+    rows: list[str] = []
+    for outcome in failures:
+        case_id = outcome.case.get("id", "?")
+        task, fail_reason = redact_outcome_failure_fields(outcome)
+        # 基础设施故障仍然逐条列出，只是标明它没进 task_success_rate 的
+        # 分母——排除是为了让难度结论稳定，不是为了让失败从报告里消失。
+        scored = "否" if outcome.is_infra_error else "是"
+        if outcome.is_output_constraint_violation:
+            violation_ids.append(case_id)
+        cells = [case_id] + ([str(outcome.run_index)] if multi_run else []) + [
+            scored, outcome.failure_kind, task, fail_reason, outcome.last_screenshot,
+        ]
+        rows.append("| " + " | ".join(cells) + " |")
+
+    lines.extend(rows if rows else ["| " + " | ".join(["-"] * len(header)) + " |"])
+    lines.extend(_output_constraint_note(violation_ids))
     return lines
 
 
@@ -806,15 +872,26 @@ def _get_git_info() -> tuple[str | None, bool]:
 
 
 def _build_case_record(outcome: CaseOutcome, suite: str) -> dict:
-    """构建 results.json 中单个 case 的记录。
+    """构建 results.json 中单个 case 的记录（多轮运行时是单次运行的记录）。
 
     DS-R3: 每个 case 必须包含 case_id / suite / succeeded / agent_result /
     verify_result / crash_reason / last_screenshot / trace_dir。
+
+    **自足性要求**：本记录必须携带重算全部聚合指标所需的计数，使 results.json
+    脱离 `traces/` 也能被第三方独立复核。`traces/` 不进版本库，如果
+    step_success_rate / recovery_rate / evidence_completeness 只能靠回读 trace
+    才算得出来，artifact 就不是自足的证据。这条约束照搬自 run_ablation.py
+    的 runs[] 设计（见其 `_group_summary`），那边一开始就做对了。
+
+    `trace_dir` 与 `last_screenshot` 在顶层和 `agent_result` 里各存一份，值相同。
+    这不是疏漏：case 崩溃时 `agent_result` 是 null，顶层那份仍然指向证据位置，
+    且顶层字段是 DS-R3 契约的一部分。
     """
     last_screenshot = outcome.last_screenshot
     if last_screenshot == "N/A":
         last_screenshot = None
     sensitive_values = outcome_sensitive_values(outcome)
+    step_success_count, step_total = _step_success_counts([outcome])
     return {
         "case_id": outcome.case.get("id", "?"),
         "suite": suite,
@@ -824,9 +901,22 @@ def _build_case_record(outcome: CaseOutcome, suite: str) -> dict:
         # 也就不会出现"图和 artifact 用的是两套标注"。
         "level": outcome.case.get("level"),
         "capability": outcome.case.get("capability"),
-        # --run-count > 1 时，同一条 case 会有多条记录，靠 run_index 区分。
+        # --run-count > 1 时，同一条 case 会有多条记录，靠 run_index（0 起）区分。
         "run_index": outcome.run_index,
         "succeeded": outcome.succeeded,
+        # 判定口径随结果一起序列化：recovery_rate 和 unsafe_action_block_rate
+        # 都要按 verify_mode 过滤，缺了它这两项没法复算。
+        "verify_mode": outcome.case.get("verify_mode"),
+        "is_infra_error": outcome.is_infra_error,
+        "failure_kind": outcome.failure_kind,
+        # 以下四项供聚合指标脱离 trace 重算，见本函数 docstring 的自足性要求。
+        "step_success_count": step_success_count,
+        "step_total": step_total,
+        "had_failed_step": any(not record.get("success") for record in outcome.step_records),
+        "evidence_status": _evidence_status(outcome),
+        "safety_omitted_screenshots": sum(
+            1 for record in outcome.step_records if _is_safety_screenshot_omission(record)
+        ),
         "agent_result": redact_data(outcome.agent_result, sensitive_values),
         "verify_result": redact_data(outcome.verify_result, sensitive_values),
         "crash_reason": redact_data(outcome.crash_reason, sensitive_values),
@@ -841,12 +931,17 @@ def build_results_json(
     """构建 results.json 的完整结构。
 
     遍历 local 和 public 两个 suite 的全部 outcomes，每个 case 生成一条记录。
+
+    记录按 (suite, case_id, run_index) 排序，同一条 case 的多次运行因此相邻。
+    运行顺序本身是轮次外层循环，直接序列化会让 L18 的三次运行相隔三十多条，
+    查一条 case 得靠全文搜索。排序不改变 schema，也不改变记录条数。
     """
     cases = []
     for suite in ("local", "public"):
         if suite in all_outcomes:
-            for outcome in all_outcomes[suite]:
-                cases.append(_build_case_record(outcome, suite))
+            records = [_build_case_record(o, suite) for o in all_outcomes[suite]]
+            records.sort(key=lambda record: (record["case_id"], record["run_index"]))
+            cases.extend(records)
     return {"cases": cases}
 
 
@@ -926,39 +1021,17 @@ def render_artifact_summary(
             row_values = " | ".join(suite_metrics[s][metric] for s in suites_present)
             lines.append(f"| {metric} | {row_values} |")
 
-    # 分层表：逐 suite 渲染。public 全是 L1，render_group_tables 会自动跳过
-    # 只有一行的表，所以实际上只有 local 会出现这两张表。
+    # 分层表：逐 suite 渲染。suite 用二级标题，表用三级——两者的层级关系
+    # 必须与它们的从属关系一致。
     for suite in suites_present:
         group_lines = render_group_tables(all_outcomes[suite])
         if group_lines:
             lines.append("")
-            lines.append(f"### {_SUITE_LABELS[suite]}")
+            lines.append(f"## {_SUITE_LABELS[suite]}")
             lines.extend(group_lines)
 
-    # 失败任务表
     lines.append("")
-    lines.append("## 失败任务")
-    lines.append("| Case ID | 计分 | 失败类型 | 任务 | fail_reason | 最后截图 |")
-    lines.append("|---------|------|---------|------|-------------|---------|")
-    failed_rows = []
-    violation_ids: list[str] = []
-    for suite in suites_present:
-        for outcome in all_outcomes[suite]:
-            if outcome.succeeded:
-                continue
-            case_id = outcome.case.get("id", "?")
-            task, fail_reason = redact_outcome_failure_fields(outcome)
-            # 基础设施故障仍然逐条列出，只是标明它没进 task_success_rate 的
-            # 分母——排除是为了让难度结论稳定，不是为了让失败从报告里消失。
-            scored = "否" if outcome.is_infra_error else "是"
-            if outcome.is_output_constraint_violation:
-                violation_ids.append(case_id)
-            failed_rows.append(
-                f"| {case_id} | {scored} | {outcome.failure_kind} | {task} "
-                f"| {fail_reason} | {outcome.last_screenshot} |"
-            )
-    lines.extend(failed_rows if failed_rows else ["| - | - | 无失败任务 | - | - | - |"])
-    lines.extend(_output_constraint_note(violation_ids))
+    lines.extend(render_failure_table(suites_present, all_outcomes))
 
     # [R3-3] 基准有效性
     lines.append("")
@@ -1066,10 +1139,11 @@ def write_artifact(
                 if cid not in seen_case_ids:
                     seen_case_ids.add(cid)
                     case_ids.append(cid)
-    run_count = max(
+    # run_index 从 0 起，轮次总数是最大下标 + 1。
+    run_count = 1 + max(
         (outcome.run_index
          for suite_outcomes in all_outcomes.values() for outcome in suite_outcomes),
-        default=1,
+        default=0,
     )
 
     git_commit, git_dirty = git_info if git_info is not None else _get_git_info()
@@ -1153,7 +1227,7 @@ def _archive_case_traces_preflight(
         raise ArtifactError(f"--archive-case-traces 指定的 case 不存在: {', '.join(missing)}")
     for case_id in archive_case_ids:
         for outcome in id_to_outcomes[case_id]:
-            label = case_id if outcome.run_index == 1 else f"{case_id}（第 {outcome.run_index} 轮）"
+            label = case_id if outcome.run_index == 0 else f"{case_id}（第 {outcome.run_index + 1} 轮）"
             if outcome.agent_result is None:
                 raise ArtifactError(f"--archive-case-traces 指定的 case {label} 没有产生 agent_result，无法归档 trace")
             trace_dir = outcome.agent_result["trace_dir"]
