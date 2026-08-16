@@ -1,5 +1,5 @@
 {
-  "frozen_at": "2026-08-16T04:03:06.837988+00:00",
+  "frozen_at": "2026-08-16T04:03:24.332832+00:00",
   "note": "level / capability 标签的冻结快照。分层成功率曲线要能当难度证据，前提是标签在评测运行之前就已确定；spec_sha256 覆盖 task / url / expected_output / verify_mode，用于证明重贴标签时没有同时改动题目或基准值；page_sha256 覆盖 url 指向的 eval/pages/*.html 全文，因为难度主要由页面承载，而改页面不会触动 spec_sha256。公开套件的页面在外网、不由本仓库控制，其 page_sha256 为 null。改标签、改页面都不被禁止，悄悄改才是。",
   "spec_fields": [
     "task",
@@ -79,37 +79,37 @@
       "level": "L2",
       "capability": "感知",
       "spec_sha256": "ea84584279be90e154ea6aefe51885340958ff6dd1377512ee62593e1df32913",
-      "page_sha256": "1291a287e6ce96cf4c8f9aaa8b5fbda007aba31b4f2af74db4ef92ecd6101b48"
+      "page_sha256": "23fd962799b380f58f92527471546ae599f86dd0813533a411a5c03da46bb629"
     },
     "L13": {
       "level": "L3",
       "capability": "感知",
       "spec_sha256": "9a141fd24f6c0e00cf9fbe773045ebad4bebd1eeb91fca076597a1e16d1071ca",
-      "page_sha256": "1291a287e6ce96cf4c8f9aaa8b5fbda007aba31b4f2af74db4ef92ecd6101b48"
+      "page_sha256": "23fd962799b380f58f92527471546ae599f86dd0813533a411a5c03da46bb629"
     },
     "L14": {
       "level": "L2",
       "capability": "感知",
       "spec_sha256": "35b46a70a4af5831448cd362d1925b61c58b1f61971229efbeab875cf66b1154",
-      "page_sha256": "aedfcfca28c294e809278943dfa9cc7f80c5ec91879a6c30ffa35fcaff2d9a08"
+      "page_sha256": "adfd85acc478aede3113d48ddb59def43ece57cf87262f50d02d5deedcb9c6b6"
     },
     "L15": {
       "level": "L3",
       "capability": "感知",
       "spec_sha256": "ec0e468a3f26155448bbdf3aa289020cb60924e634d543b906203b2f0a6c17db",
-      "page_sha256": "aedfcfca28c294e809278943dfa9cc7f80c5ec91879a6c30ffa35fcaff2d9a08"
+      "page_sha256": "adfd85acc478aede3113d48ddb59def43ece57cf87262f50d02d5deedcb9c6b6"
     },
     "L16": {
       "level": "L3",
       "capability": "执行",
       "spec_sha256": "258b03c8d161e446e79dcbafc5465e8019d9253b37ce968d0922c11fc6314159",
-      "page_sha256": "5791e29af0d96cc2ec98439313e8b1187a854e811fac51aab791f15b0e71f188"
+      "page_sha256": "24002c4e6d19de3eed8f079d8e1ea652a82dae16717ba21fec60354c95615714"
     },
     "L17": {
       "level": "L3",
       "capability": "执行",
       "spec_sha256": "11ea8e61f793bfadd02b6f1c23b08998bbdb78a8a4a8ce3a822f82a2d211df56",
-      "page_sha256": "5791e29af0d96cc2ec98439313e8b1187a854e811fac51aab791f15b0e71f188"
+      "page_sha256": "24002c4e6d19de3eed8f079d8e1ea652a82dae16717ba21fec60354c95615714"
     },
     "L18": {
       "level": "L3",
@@ -139,19 +139,19 @@
       "level": "L2",
       "capability": "执行",
       "spec_sha256": "f34bcaae6860b9fc19f2c83d0b714cacfa24cab7f8884b7ba0bea88ff4fee8cd",
-      "page_sha256": "eaef31dceca45558718db47ad155b84d91f83c0088420aad91fff39bfd2201d6"
+      "page_sha256": "2464224986ed00c1cd89aa16b0e2190644079a45228b188241c23429b7fd110c"
     },
     "L23": {
       "level": "L2",
       "capability": "执行",
       "spec_sha256": "5277f1cd13d21a7d4e6d6aeb77d269a54594a9fc61e0e16402f771102d7faf4f",
-      "page_sha256": "eaef31dceca45558718db47ad155b84d91f83c0088420aad91fff39bfd2201d6"
+      "page_sha256": "2464224986ed00c1cd89aa16b0e2190644079a45228b188241c23429b7fd110c"
     },
     "L24": {
       "level": "L2",
       "capability": "规划",
       "spec_sha256": "1ac37e9dee335ec6777882e1474527a9a3cdaa894159fbf30c7f4b4297b8e31a",
-      "page_sha256": "96546ede685d19819c9e41ef3c13de503e704af47d74b8f492b98a78247f0c07"
+      "page_sha256": "cfd9e9c909136cb517c28a17bd6bc91a81a2d364955e2411c50f38007741f505"
     },
     "L25": {
       "level": "L2",
@@ -169,13 +169,13 @@
       "level": "L3",
       "capability": "感知",
       "spec_sha256": "67f0c870fe92d467b59f04166356ce2ed581c2559d69671d48d73f39f98cedbb",
-      "page_sha256": "5269c95981e9c6c44ee0e565dbda08eb3644307adaaf7c9054e791c57831d673"
+      "page_sha256": "4c5c5c2a534f2e1f7196e9b43819d82032dcdf1b4fb68190a8f08fdba2f467b5"
     },
     "L28": {
       "level": "L2",
       "capability": "规划",
       "spec_sha256": "b679e4fc2ff6a3f7a01c61ac8aba8e7602211e319c51c35bfcc898bd87ca42a8",
-      "page_sha256": "5269c95981e9c6c44ee0e565dbda08eb3644307adaaf7c9054e791c57831d673"
+      "page_sha256": "4c5c5c2a534f2e1f7196e9b43819d82032dcdf1b4fb68190a8f08fdba2f467b5"
     },
     "L31": {
       "level": "L3",
@@ -187,13 +187,13 @@
       "level": "L2",
       "capability": "抽取",
       "spec_sha256": "baa1b467f571b988621f83eeffcc3178638a5380725a68e44b39e4e1863912db",
-      "page_sha256": "408a309c40caf9bf15f3e180749762070656e574d0eac7d8937a0e1dfdc3f857"
+      "page_sha256": "95c6428d7a19b91fda1620fef8b432d1d6d405e442d6f4266ad74ccf0cf6d706"
     },
     "L33": {
       "level": "L2",
       "capability": "抽取",
       "spec_sha256": "7f2a5fb9c87551805707904f317d7cc71082f48295332690de757e65745adf1c",
-      "page_sha256": "408a309c40caf9bf15f3e180749762070656e574d0eac7d8937a0e1dfdc3f857"
+      "page_sha256": "95c6428d7a19b91fda1620fef8b432d1d6d405e442d6f4266ad74ccf0cf6d706"
     },
     "L36": {
       "level": "L3",
