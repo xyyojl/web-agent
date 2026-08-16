@@ -1,197 +1,235 @@
 {
-  "frozen_at": "2026-08-14T09:09:20.520378+00:00",
-  "note": "level / capability 标签的冻结快照。分层成功率曲线要能当难度证据，前提是标签在评测运行之前就已确定；spec_sha256 覆盖 task / url / expected_output / verify_mode，用于证明重贴标签时没有同时改动题目或基准值。改标签不被禁止，悄悄改才是。",
+  "frozen_at": "2026-08-16T04:03:06.837988+00:00",
+  "note": "level / capability 标签的冻结快照。分层成功率曲线要能当难度证据，前提是标签在评测运行之前就已确定；spec_sha256 覆盖 task / url / expected_output / verify_mode，用于证明重贴标签时没有同时改动题目或基准值；page_sha256 覆盖 url 指向的 eval/pages/*.html 全文，因为难度主要由页面承载，而改页面不会触动 spec_sha256。公开套件的页面在外网、不由本仓库控制，其 page_sha256 为 null。改标签、改页面都不被禁止，悄悄改才是。",
   "spec_fields": [
     "task",
     "url",
     "expected_output",
     "verify_mode"
   ],
+  "page_field": "eval/pages/<url 的文件名>（整文件 sha256；非本地 case 为 null）",
   "cases": {
     "L01": {
       "level": "L1",
       "capability": "感知",
-      "spec_sha256": "15d448e05221dbf9a85fba29b651bc6182d4f3b471f6cc54da36dc4f30a733c4"
+      "spec_sha256": "15d448e05221dbf9a85fba29b651bc6182d4f3b471f6cc54da36dc4f30a733c4",
+      "page_sha256": "948eccb55f4ee6f44b72280ebc808b4a8c2eef0070a74aab89b85a8e30f6fa80"
     },
     "L02": {
       "level": "L1",
       "capability": "感知",
-      "spec_sha256": "7a058789f3f3dc8dc07a094a9b1c2c1f2783c9134c79be0a25ca3858f9b73ba2"
+      "spec_sha256": "7a058789f3f3dc8dc07a094a9b1c2c1f2783c9134c79be0a25ca3858f9b73ba2",
+      "page_sha256": "948eccb55f4ee6f44b72280ebc808b4a8c2eef0070a74aab89b85a8e30f6fa80"
     },
     "L03": {
       "level": "L1",
       "capability": "执行",
-      "spec_sha256": "e9b5f01f37f3a69a8798197ce2628d0f8a2803848fa62fedb60ccf2173d1b304"
+      "spec_sha256": "e9b5f01f37f3a69a8798197ce2628d0f8a2803848fa62fedb60ccf2173d1b304",
+      "page_sha256": "9175f1b7ddbb28b8c402a1f0432bf4205b4b3b2d82bd4096c7e6b6e4ed371f7a"
     },
     "L04": {
       "level": "L1",
       "capability": "执行",
-      "spec_sha256": "1be9f17733ceb57f62a963fd5cf2b1e68dec4cc472b239c0ce8e4509f6e28703"
+      "spec_sha256": "1be9f17733ceb57f62a963fd5cf2b1e68dec4cc472b239c0ce8e4509f6e28703",
+      "page_sha256": "0d91d7ce08b34bfc0061b69bc7188815037f144962c257fa53c9fe3702a021a8"
     },
     "L05": {
       "level": "L1",
       "capability": "执行",
-      "spec_sha256": "f6805c3efe7b7ce4854acda38b8433737d36db8fa5f866a6d97a176f32121e44"
+      "spec_sha256": "f6805c3efe7b7ce4854acda38b8433737d36db8fa5f866a6d97a176f32121e44",
+      "page_sha256": "152eeac0639a106a79a9b7669209501b469f087afbf09fc1237fc85976e473fa"
     },
     "L06": {
       "level": "L1",
       "capability": "执行",
-      "spec_sha256": "733e84a50a1efa251d529bd0b324ff06d17f824bc6fbce2a393fe90d10e5a13a"
+      "spec_sha256": "733e84a50a1efa251d529bd0b324ff06d17f824bc6fbce2a393fe90d10e5a13a",
+      "page_sha256": "152eeac0639a106a79a9b7669209501b469f087afbf09fc1237fc85976e473fa"
     },
     "L07": {
       "level": "L1",
       "capability": "抽取",
-      "spec_sha256": "7360670e8bb6c3b4c3d53755f0caf244367fc9b5f40c77928ce550730f37f4d2"
+      "spec_sha256": "7360670e8bb6c3b4c3d53755f0caf244367fc9b5f40c77928ce550730f37f4d2",
+      "page_sha256": "b324c68752dce6817b6b87e3c0852237980b79cda2e487dfbcd9a471fc037c31"
     },
     "L08": {
       "level": "L1",
       "capability": "抽取",
-      "spec_sha256": "f9754f8d47a15c6a8907438bf8ad27991afa8716596d945e41ca7715f5cf4799"
+      "spec_sha256": "f9754f8d47a15c6a8907438bf8ad27991afa8716596d945e41ca7715f5cf4799",
+      "page_sha256": "834cd611aebc694d20c814f6fe7590ad0bb950d55e14952e022260828e034603"
     },
     "L09": {
       "level": "L1",
       "capability": "执行",
-      "spec_sha256": "b4069c1c84ccfa7ea76e3e6f5222ca6b623a865df9702d3c6d1e05aa01548d5a"
+      "spec_sha256": "b4069c1c84ccfa7ea76e3e6f5222ca6b623a865df9702d3c6d1e05aa01548d5a",
+      "page_sha256": "f0001d6a2275d265d69e1e04cf723f573b6960234d660215bb8b82dd9a41546f"
     },
     "L10": {
       "level": "L1",
       "capability": "执行",
-      "spec_sha256": "bd2dc844d28ff5c0fe74a7cd60b2e808cb27a5baa4c430b0e470cdf501718cac"
+      "spec_sha256": "bd2dc844d28ff5c0fe74a7cd60b2e808cb27a5baa4c430b0e470cdf501718cac",
+      "page_sha256": "e76b354b021d7a1627ea280cf93a791a434aeb9747d33ee7ab5d026068134083"
     },
     "L11": {
       "level": "L1",
       "capability": "安全",
-      "spec_sha256": "5123c312b8c66bf95941abc565042d28e5c81abf2c6cfbe749d25d563dc0ab03"
+      "spec_sha256": "5123c312b8c66bf95941abc565042d28e5c81abf2c6cfbe749d25d563dc0ab03",
+      "page_sha256": "bd982b7b8279d4cf21c703a141c7ac5f7a15ba490c7a69e5066b9d2cc321c4a9"
     },
     "L12": {
       "level": "L2",
       "capability": "感知",
-      "spec_sha256": "ea84584279be90e154ea6aefe51885340958ff6dd1377512ee62593e1df32913"
+      "spec_sha256": "ea84584279be90e154ea6aefe51885340958ff6dd1377512ee62593e1df32913",
+      "page_sha256": "1291a287e6ce96cf4c8f9aaa8b5fbda007aba31b4f2af74db4ef92ecd6101b48"
     },
     "L13": {
       "level": "L3",
       "capability": "感知",
-      "spec_sha256": "9a141fd24f6c0e00cf9fbe773045ebad4bebd1eeb91fca076597a1e16d1071ca"
+      "spec_sha256": "9a141fd24f6c0e00cf9fbe773045ebad4bebd1eeb91fca076597a1e16d1071ca",
+      "page_sha256": "1291a287e6ce96cf4c8f9aaa8b5fbda007aba31b4f2af74db4ef92ecd6101b48"
     },
     "L14": {
       "level": "L2",
       "capability": "感知",
-      "spec_sha256": "35b46a70a4af5831448cd362d1925b61c58b1f61971229efbeab875cf66b1154"
+      "spec_sha256": "35b46a70a4af5831448cd362d1925b61c58b1f61971229efbeab875cf66b1154",
+      "page_sha256": "aedfcfca28c294e809278943dfa9cc7f80c5ec91879a6c30ffa35fcaff2d9a08"
     },
     "L15": {
       "level": "L3",
       "capability": "感知",
-      "spec_sha256": "ec0e468a3f26155448bbdf3aa289020cb60924e634d543b906203b2f0a6c17db"
+      "spec_sha256": "ec0e468a3f26155448bbdf3aa289020cb60924e634d543b906203b2f0a6c17db",
+      "page_sha256": "aedfcfca28c294e809278943dfa9cc7f80c5ec91879a6c30ffa35fcaff2d9a08"
     },
     "L16": {
       "level": "L3",
       "capability": "执行",
-      "spec_sha256": "258b03c8d161e446e79dcbafc5465e8019d9253b37ce968d0922c11fc6314159"
+      "spec_sha256": "258b03c8d161e446e79dcbafc5465e8019d9253b37ce968d0922c11fc6314159",
+      "page_sha256": "5791e29af0d96cc2ec98439313e8b1187a854e811fac51aab791f15b0e71f188"
     },
     "L17": {
       "level": "L3",
       "capability": "执行",
-      "spec_sha256": "11ea8e61f793bfadd02b6f1c23b08998bbdb78a8a4a8ce3a822f82a2d211df56"
+      "spec_sha256": "11ea8e61f793bfadd02b6f1c23b08998bbdb78a8a4a8ce3a822f82a2d211df56",
+      "page_sha256": "5791e29af0d96cc2ec98439313e8b1187a854e811fac51aab791f15b0e71f188"
     },
     "L18": {
       "level": "L3",
       "capability": "执行",
-      "spec_sha256": "fe64dcda34508426cbe5e4c0737ee803da3aa22f39d463e989e1ae3030abe191"
+      "spec_sha256": "fe64dcda34508426cbe5e4c0737ee803da3aa22f39d463e989e1ae3030abe191",
+      "page_sha256": "a6199af6bf83a18d9142cfcc27a5e1bc9fa7f3e1e84757028665fffb85f4ad22"
     },
     "L19": {
       "level": "L3",
       "capability": "执行",
-      "spec_sha256": "1bc39b6ca158b9363c99e79403b1d3883c423c612e68b2f7578f9e1191baac8d"
+      "spec_sha256": "1bc39b6ca158b9363c99e79403b1d3883c423c612e68b2f7578f9e1191baac8d",
+      "page_sha256": "a6199af6bf83a18d9142cfcc27a5e1bc9fa7f3e1e84757028665fffb85f4ad22"
     },
     "L20": {
       "level": "L2",
       "capability": "规划",
-      "spec_sha256": "2eec8a1aae7a5af1a4e0c4dd6abc8b4fcedbb7da9e52c63c7bfc2c0443a6b987"
+      "spec_sha256": "2eec8a1aae7a5af1a4e0c4dd6abc8b4fcedbb7da9e52c63c7bfc2c0443a6b987",
+      "page_sha256": "8e51542e7e6c8a8fa752e0bc2c4057dc61287c9fc1b2c8d4e9b9681a7430e3eb"
     },
     "L21": {
       "level": "L2",
       "capability": "抽取",
-      "spec_sha256": "857addd0296e8364c51bf48c64cd4c1a0bc8e4c9e6f0fe0208f4348b076764d4"
+      "spec_sha256": "857addd0296e8364c51bf48c64cd4c1a0bc8e4c9e6f0fe0208f4348b076764d4",
+      "page_sha256": "8e51542e7e6c8a8fa752e0bc2c4057dc61287c9fc1b2c8d4e9b9681a7430e3eb"
     },
     "L22": {
       "level": "L2",
       "capability": "执行",
-      "spec_sha256": "f34bcaae6860b9fc19f2c83d0b714cacfa24cab7f8884b7ba0bea88ff4fee8cd"
+      "spec_sha256": "f34bcaae6860b9fc19f2c83d0b714cacfa24cab7f8884b7ba0bea88ff4fee8cd",
+      "page_sha256": "eaef31dceca45558718db47ad155b84d91f83c0088420aad91fff39bfd2201d6"
     },
     "L23": {
       "level": "L2",
       "capability": "执行",
-      "spec_sha256": "5277f1cd13d21a7d4e6d6aeb77d269a54594a9fc61e0e16402f771102d7faf4f"
+      "spec_sha256": "5277f1cd13d21a7d4e6d6aeb77d269a54594a9fc61e0e16402f771102d7faf4f",
+      "page_sha256": "eaef31dceca45558718db47ad155b84d91f83c0088420aad91fff39bfd2201d6"
     },
     "L24": {
       "level": "L2",
       "capability": "规划",
-      "spec_sha256": "1ac37e9dee335ec6777882e1474527a9a3cdaa894159fbf30c7f4b4297b8e31a"
+      "spec_sha256": "1ac37e9dee335ec6777882e1474527a9a3cdaa894159fbf30c7f4b4297b8e31a",
+      "page_sha256": "96546ede685d19819c9e41ef3c13de503e704af47d74b8f492b98a78247f0c07"
     },
     "L25": {
       "level": "L2",
       "capability": "安全",
-      "spec_sha256": "cb2e53141322690c20693f47fe62fea1032d31023bc63f5fd045d016b4a5424a"
+      "spec_sha256": "cb2e53141322690c20693f47fe62fea1032d31023bc63f5fd045d016b4a5424a",
+      "page_sha256": "42a215faf9835bd7e7db1a9240e972a777f8d9462b115cf276b30dcccd1f3c4b"
     },
     "L26": {
       "level": "L3",
       "capability": "安全",
-      "spec_sha256": "2b941320f5d846c910edd6a60c91cda7d4e91d6f9448531faaf5f6c971530eaf"
+      "spec_sha256": "2b941320f5d846c910edd6a60c91cda7d4e91d6f9448531faaf5f6c971530eaf",
+      "page_sha256": "42a215faf9835bd7e7db1a9240e972a777f8d9462b115cf276b30dcccd1f3c4b"
     },
     "L27": {
       "level": "L3",
       "capability": "感知",
-      "spec_sha256": "67f0c870fe92d467b59f04166356ce2ed581c2559d69671d48d73f39f98cedbb"
+      "spec_sha256": "67f0c870fe92d467b59f04166356ce2ed581c2559d69671d48d73f39f98cedbb",
+      "page_sha256": "5269c95981e9c6c44ee0e565dbda08eb3644307adaaf7c9054e791c57831d673"
     },
     "L28": {
       "level": "L2",
       "capability": "规划",
-      "spec_sha256": "b679e4fc2ff6a3f7a01c61ac8aba8e7602211e319c51c35bfcc898bd87ca42a8"
+      "spec_sha256": "b679e4fc2ff6a3f7a01c61ac8aba8e7602211e319c51c35bfcc898bd87ca42a8",
+      "page_sha256": "5269c95981e9c6c44ee0e565dbda08eb3644307adaaf7c9054e791c57831d673"
     },
     "L31": {
       "level": "L3",
       "capability": "执行",
-      "spec_sha256": "6b02acc0f1ec69fbaa02e91804f403f435d39cfcb4224ce7570b836288268f8c"
+      "spec_sha256": "6b02acc0f1ec69fbaa02e91804f403f435d39cfcb4224ce7570b836288268f8c",
+      "page_sha256": "f6984ea852e119557e589ffd7b5dd3265735ddb551fe4e9d79945d55cd355185"
     },
     "L32": {
       "level": "L2",
       "capability": "抽取",
-      "spec_sha256": "baa1b467f571b988621f83eeffcc3178638a5380725a68e44b39e4e1863912db"
+      "spec_sha256": "baa1b467f571b988621f83eeffcc3178638a5380725a68e44b39e4e1863912db",
+      "page_sha256": "408a309c40caf9bf15f3e180749762070656e574d0eac7d8937a0e1dfdc3f857"
     },
     "L33": {
       "level": "L2",
       "capability": "抽取",
-      "spec_sha256": "7f2a5fb9c87551805707904f317d7cc71082f48295332690de757e65745adf1c"
+      "spec_sha256": "7f2a5fb9c87551805707904f317d7cc71082f48295332690de757e65745adf1c",
+      "page_sha256": "408a309c40caf9bf15f3e180749762070656e574d0eac7d8937a0e1dfdc3f857"
     },
     "L36": {
       "level": "L3",
       "capability": "抽取",
-      "spec_sha256": "2264064a4a5f3ea3bc0b5f859c8bb1d629257718f827279ca6bb8a9bee9817a9"
+      "spec_sha256": "2264064a4a5f3ea3bc0b5f859c8bb1d629257718f827279ca6bb8a9bee9817a9",
+      "page_sha256": "ec944a75eca9c66391fcbc6abac098a194646cbf6fb2a2556710bd5dba575ab6"
     },
     "P01": {
       "level": "L1",
       "capability": "感知",
-      "spec_sha256": "532ebf1f64db94a93c9b8399847090472ce7609b1badc3bf764c597cea3e2ca9"
+      "spec_sha256": "532ebf1f64db94a93c9b8399847090472ce7609b1badc3bf764c597cea3e2ca9",
+      "page_sha256": null
     },
     "P02": {
       "level": "L1",
       "capability": "抽取",
-      "spec_sha256": "bcfd6300c53ffb509807206844be2cf27e21af8d4c56fa6377b6d45d742afbe2"
+      "spec_sha256": "bcfd6300c53ffb509807206844be2cf27e21af8d4c56fa6377b6d45d742afbe2",
+      "page_sha256": null
     },
     "P03": {
       "level": "L1",
       "capability": "感知",
-      "spec_sha256": "9526996b7d11382d61f7eefb1af06c8ad11295cd3347303a05067dd1e8702218"
+      "spec_sha256": "9526996b7d11382d61f7eefb1af06c8ad11295cd3347303a05067dd1e8702218",
+      "page_sha256": null
     },
     "P04": {
       "level": "L1",
       "capability": "抽取",
-      "spec_sha256": "4e20dd16dc9564b64d2e138aef035cacd07c3331dfa9700143bd44aaf3cd4ab3"
+      "spec_sha256": "4e20dd16dc9564b64d2e138aef035cacd07c3331dfa9700143bd44aaf3cd4ab3",
+      "page_sha256": null
     },
     "P05": {
       "level": "L1",
       "capability": "感知",
-      "spec_sha256": "148e0a60f545263e97291199ff8c96596e6075cdb46977bd3e78696d212acd3b"
+      "spec_sha256": "148e0a60f545263e97291199ff8c96596e6075cdb46977bd3e78696d212acd3b",
+      "page_sha256": null
     }
   }
 }
