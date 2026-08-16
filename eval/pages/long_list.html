@@ -35,7 +35,7 @@
 -->
 <body>
   <h1>本月明细列表</h1>
-  <p>逐条展开可以看到明细编号与金额；本页另设本月汇总区。</p>
+  <p>逐条展开可以看到明细编号与金额。</p>
 
   <div>
     <button type="button" data-target="detail-01">展开明细 01</button>
@@ -134,13 +134,11 @@
     <div id="detail-24" style="display:none">明细编号：M-24，金额：340</div>
   </div>
 
-  <div id="scroll-filler" style="min-height:150vh">
-    <p>（占位区：把汇总区推到首屏之外，保证必须滚动才能到达。）</p>
-  </div>
+  <div id="scroll-filler" style="min-height:150vh"></div>
 
   <div id="summary-area">
     <h2>汇总</h2>
-    <div id="summary-placeholder">汇总区尚未加载，请继续向下滚动。</div>
+    <div id="summary-placeholder">汇总区尚未加载。</div>
   </div>
 
   <script>
