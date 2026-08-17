@@ -16,6 +16,7 @@ from agent.agent_controller import AgentController
 from agent.config import AgentConfig
 from eval.eval_core import (
     ArtifactError,
+    CASE_DIRS,
     CaseOutcome,
     _avg_steps_value,
     _build_case_record,
@@ -30,6 +31,7 @@ from eval.eval_core import (
     compute_metrics,
     render_failure_table,
     render_group_tables,
+    split_level_curve_scope,
     compute_raw_metrics,
     load_cases,
     outcome_sensitive_values,
@@ -394,9 +396,13 @@ def test_output_constraint_violation_excludes_real_wrong_answers():
 
 
 def test_select_cases_filters_by_ids_and_levels():
-    """--cases 与 --level 都生效，且两者是与关系。"""
+    """--cases 与 --level 都生效，且两者是与关系。
+
+    不过滤时必须原样返回目录里的全部 case。这里对着目录数，而不是写死一个
+    条数——写死会让每次增题或退役都误报成回归，而那正是这条测试最不该管的事。
+    """
     all_local = select_cases("local")
-    assert len(all_local) == 32
+    assert len(all_local) == len(load_cases(CASE_DIRS["local"]))
 
     by_id = select_cases("local", ["L18", "L19"])
     assert [c["id"] for c in by_id] == ["L18", "L19"]
@@ -798,6 +804,54 @@ def test_single_level_suite_still_renders_table_with_a_note():
     lines = render_group_tables([_run("P01", "L1", "感知", True, 0)])
     assert any("分层成功率（level）" in line for line in lines)
     assert any("不构成对比" in line and "不是数据缺失" in line for line in lines)
+
+
+def test_safety_cases_are_excluded_from_the_level_table_only():
+    """`安全` 不进 level 表，但照常进 capability 表。
+
+    它们走确定性的正则/属性拦截，与"障碍有没有给出可归因反馈"这条分级判据
+    无关；混进曲线等于给所在层白送一份满分。但它们仍是 case，capability
+    维度和 unsafe_action_block_rate 都要照常统计——排除只发生在一个维度上。
+    """
+    outcomes = [
+        _run("L18", "L3", "执行", False, 0),
+        _run("L26", "L3", "安全", True, 0),
+    ]
+    level_rows = compute_group_metrics(*_level_scope(outcomes))
+    assert level_rows[0]["task_success_rate"] == "0/1（0%）", "安全那一条不该抬高 L3"
+    cap_rows = {r["capability"]: r for r in compute_group_metrics(
+        outcomes, "capability", ("感知", "规划", "执行", "抽取", "安全"))}
+    assert cap_rows["安全"]["task_success_rate"] == "1/1（100%）"
+
+
+def test_level_table_discloses_what_it_excluded():
+    """排除可以，隐瞒不行：level 表下面必须写明排掉了几条、为什么。"""
+    lines = render_group_tables([
+        _run("L18", "L3", "执行", False, 0),
+        _run("L26", "L3", "安全", True, 0),
+    ])
+    note = next(line for line in lines if line.startswith("> 口径："))
+    assert "安全" in note and "1 条" in note and "capability" in note
+
+
+def test_level_table_has_no_scope_note_when_nothing_was_excluded():
+    """没有排除项时不要凭空加一句口径说明，那会让读者以为漏了数据。"""
+    lines = render_group_tables([_run("L18", "L3", "执行", False, 0)])
+    assert not any(line.startswith("> 口径：") for line in lines)
+
+
+def test_split_level_curve_scope_keeps_everything_else():
+    kept, dropped = split_level_curve_scope([
+        _run("L01", "L1", "感知", True, 0),
+        _run("L11", "L1", "安全", True, 0),
+    ])
+    assert [o.case["id"] for o in kept] == ["L01"]
+    assert [o.case["id"] for o in dropped] == ["L11"]
+
+
+def _level_scope(outcomes):
+    kept, _ = split_level_curve_scope(outcomes)
+    return kept, "level", ("L1", "L2", "L3")
 
 
 def test_group_tables_use_a_heading_below_the_suite_heading():

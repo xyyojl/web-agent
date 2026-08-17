@@ -36,6 +36,7 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     _runs_by_case,
     _stable_pass_counts,
     _task_success_counts,
+    split_level_curve_scope,
     CaseOutcome,
 )
 
@@ -99,11 +100,16 @@ def compute_level_series(outcomes: list[CaseOutcome], suite: str | None = "local
     「网站变化后本 artifact 不再代表当前行为」，把会过期的结果混进难度曲线会让
     曲线不可复现。
 
-    **这个排除必须写在图上**（见 render_svg 的副标题）。一张要当证据用的图里
-    有沉默的排除项，哪怕理由正当也像在挑数据；口径可以窄，但不能不说。
+    同样排除 `安全` 能力层：那几条走确定性的正则/属性拦截，与分级判据无关，
+    过滤条件与 eval_core 的分层表共用 `split_level_curve_scope`，保证图和表
+    不会各自漂。
+
+    **这两个排除都必须写在图上**（见 render_svg 的副标题）。一张要当证据用的
+    图里有沉默的排除项，哪怕理由正当也像在挑数据；口径可以窄，但不能不说。
     """
     if suite is not None:
         outcomes = [o for o in outcomes if o.case.get("type") == suite]
+    outcomes, _ = split_level_curve_scope(outcomes)
     series: list[dict] = []
     for level in _LEVEL_ORDER:
         group = [o for o in outcomes if o.case.get("level") == level]
@@ -148,14 +154,22 @@ def _escape(text: str) -> str:
     )
 
 
-def compute_suite_tally(outcomes: list[CaseOutcome], suite: str) -> tuple[int, int, int]:
+def _tally(group: list[CaseOutcome]) -> tuple[int, int, int]:
     """(通过的 run 数, 总 run 数, case 数)，用于在图上交代被排除的口径。"""
-    group = [o for o in outcomes if o.case.get("type") == suite]
     success, total = _task_success_counts(group)
     return success, total, len(_runs_by_case(group))
 
 
-def _scope_note(series: list[dict], public_tally: tuple[int, int, int] | None) -> str:
+def compute_suite_tally(outcomes: list[CaseOutcome], suite: str) -> tuple[int, int, int]:
+    """某个 suite 的成绩汇总。"""
+    return _tally([o for o in outcomes if o.case.get("type") == suite])
+
+
+def _scope_note(
+    series: list[dict],
+    public_tally: tuple[int, int, int] | None,
+    safety_tally: tuple[int, int, int] | None = None,
+) -> str:
     local_cases = sum(int(row["case_count"]) for row in series)
     note = f"统计范围：本地自建 {local_cases} 条 case"
     if public_tally and public_tally[1]:
@@ -164,7 +178,28 @@ def _scope_note(series: list[dict], public_tally: tuple[int, int, int] | None) -
             f"；公开网站 {cases} 条（全部 L1）不进曲线——其结果随站点变化而失效，"
             f"本次 {success}/{total} 通过"
         )
+    if safety_tally and safety_tally[1]:
+        success, total, cases = safety_tally
+        note += (
+            f"；安全拦截 {cases} 条不进曲线——确定性拦截，与分级判据无关，"
+            f"本次 {success}/{total} 通过"
+        )
     return note
+
+
+def build_svg(outcomes: list[CaseOutcome], provenance: dict, source_dir: str = "") -> str:
+    """从 outcomes 直接产出整张 SVG，含全部被排除口径的自陈。
+
+    命令行入口与漂移校验测试共用这一个函数。此前两处各自拼装 render_svg 的
+    参数，任何一处新增排除项都会让另一处悄悄漂掉——口径逻辑必须只有一份。
+    """
+    _, off_curve = split_level_curve_scope(
+        [o for o in outcomes if o.case.get("type") == "local"]
+    )
+    return render_svg(
+        compute_level_series(outcomes), provenance, source_dir,
+        compute_suite_tally(outcomes, "public"), _tally(off_curve),
+    )
 
 
 def render_svg(
@@ -172,6 +207,7 @@ def render_svg(
     provenance: dict,
     source_dir: str = "",
     public_tally: tuple[int, int, int] | None = None,
+    safety_tally: tuple[int, int, int] | None = None,
 ) -> str:
     """渲染整张卡片。多轮运行时右侧补一行 k/n 稳定通过，单轮时省略。
 
@@ -179,11 +215,11 @@ def render_svg(
     重新生成来比对，不必在 CI 里硬编码一个会过期的日期目录；顺带也让任何
     打开这个 SVG 的人一眼看到数字的出处。
 
-    public_tally 是被排除在曲线之外的公开网站 case 的成绩，用来在副标题里
-    交代口径——排除可以，隐瞒不行。
+    public_tally / safety_tally 是被排除在曲线之外的两类 case 的成绩，用来在
+    副标题里交代口径——排除可以，隐瞒不行。
     """
     run_count = provenance.get("run_count", 1)
-    scope_note = _scope_note(series, public_tally)
+    scope_note = _scope_note(series, public_tally, safety_tally)
     height = _HEADER_H + _ROW_H * len(series) + _FOOTER_H
 
     alt = "；".join(
@@ -285,7 +321,7 @@ def main() -> None:
 
     # 以项目根为基准记录来源，避免把调用者的绝对路径写进提交物。
     source_dir = os.path.relpath(os.path.abspath(args.artifact_dir), _PROJECT_ROOT)
-    svg = render_svg(series, provenance, source_dir, compute_suite_tally(outcomes, "public"))
+    svg = build_svg(outcomes, provenance, source_dir)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(svg)

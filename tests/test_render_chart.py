@@ -17,6 +17,7 @@ from eval.render_chart import (
     _PROJECT_ROOT,
     _outcomes_from_results,
     _scope_note,
+    build_svg,
     compute_level_series,
     compute_suite_tally,
     render_svg,
@@ -141,10 +142,7 @@ def test_committed_chart_matches_its_source_artifact():
         provenance = json.load(f)
 
     outcomes = _outcomes_from_results(results)
-    regenerated = render_svg(
-        compute_level_series(outcomes), provenance, match.group(1),
-        compute_suite_tally(outcomes, "public"),
-    )
+    regenerated = build_svg(outcomes, provenance, match.group(1))
     assert regenerated == committed, (
         "eval/assets/level_curve.svg 与其来源 artifact 不一致，"
         "请重新运行 eval/render_chart.py"

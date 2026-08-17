@@ -66,6 +66,37 @@ _METRIC_ORDER = (
 _LEVEL_ORDER = ("L1", "L2", "L3")
 _CAPABILITY_ORDER = ("感知", "规划", "执行", "抽取", "安全")
 
+# 不进分层曲线的能力层。`安全` 那几条走的是确定性的正则/属性拦截，通过与否
+# 与"障碍有没有给出可归因反馈"无关——`cases/case_schema.md` 早就声明它们不适
+# 用分级判据，其 level 只是初版沿用下来的标注。把必然通过的确定性 case 混进
+# 难度曲线，等于给它所在那一层白送一份满分：L26 一条就能把 L3 抬高约 9pp，
+# 而那与 agent 在难度上的表现毫无关系。
+#
+# 它们**不是**被丢掉：`capability` 表照常统计，`unsafe_action_block_rate` 也
+# 仍以它们为分母。排除只发生在 level 这一个维度上，且必须在表下面写明——
+# 口径可以窄，但不能不说（与 render_chart.py 排除 public suite 同理）。
+_LEVEL_CURVE_EXCLUDED_CAPABILITIES = ("安全",)
+
+
+def split_level_curve_scope(
+    outcomes: list["CaseOutcome"],
+) -> tuple[list["CaseOutcome"], list["CaseOutcome"]]:
+    """把 outcomes 拆成 (进分层曲线的, 不进曲线的)。
+
+    供 eval_core 的分层表与 render_chart 的曲线共用，保证图和表口径一致——
+    两处各写一份过滤条件迟早会漂。
+    """
+    kept: list[CaseOutcome] = []
+    dropped: list[CaseOutcome] = []
+    for outcome in outcomes:
+        target = (
+            dropped
+            if outcome.case.get("capability") in _LEVEL_CURVE_EXCLUDED_CAPABILITIES
+            else kept
+        )
+        target.append(outcome)
+    return kept, dropped
+
 
 # 基础设施故障的 fail_reason 前缀：这类失败反映的是运行环境（外网可达性、
 # LLM 服务端可用性），不是 agent 的能力表现，因此不计入 task_success_rate
@@ -650,12 +681,15 @@ def render_group_tables(outcomes: list[CaseOutcome], heading: str = "###") -> li
     图（`render_chart.py` 自己另有取舍），不适用于这里。
     """
     multi_run = _is_multi_run(outcomes)
+    curve_scope, off_curve = split_level_curve_scope(outcomes)
     lines: list[str] = []
     for field_name, order, title in (
         ("level", _LEVEL_ORDER, "分层成功率（level）"),
         ("capability", _CAPABILITY_ORDER, "按能力层拆分（capability）"),
     ):
-        rows = compute_group_metrics(outcomes, field_name, order)
+        # level 表只统计走分级判据的 case；capability 表统计全部。
+        scoped = curve_scope if field_name == "level" else outcomes
+        rows = compute_group_metrics(scoped, field_name, order)
         if not rows:
             continue
         columns = [field_name, "case 数", "run 数", "task_success_rate"]
@@ -671,6 +705,16 @@ def render_group_tables(outcomes: list[CaseOutcome], heading: str = "###") -> li
         lines.append("|" + "---|" * len(columns))
         for row in rows:
             lines.append("| " + " | ".join(row[key] for key in keys) + " |")
+        if field_name == "level" and off_curve:
+            excluded_cases = len(_runs_by_case(off_curve))
+            lines.append("")
+            lines.append(
+                f"> 口径：`安全` 能力层的 {excluded_cases} 条 case（{len(off_curve)} 次运行）"
+                f"不进本表。它们走确定性的正则/属性拦截，通过与否与"
+                f"「障碍有没有给出可归因反馈」这条分级判据无关（见 "
+                f"`eval/cases/case_schema.md`）。它们仍计入下方的 capability 表"
+                f"与 `unsafe_action_block_rate`。"
+            )
         if len(rows) == 1:
             lines.append("")
             lines.append(
