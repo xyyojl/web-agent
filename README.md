@@ -6,7 +6,7 @@
 
 ## 📊 30 秒看结论
 
-我给这个 agent 自建了一套 37 条 case 的分层 benchmark，按**障碍是否给出可归因反馈**分成 L1/L2/L3。同一个模型、同一套配置，每条 case 跑 3 次：
+我给这个 agent 自建了一套 36 条 case 的分层 benchmark，按**障碍是否给出可归因反馈**分成 L1/L2/L3。同一个模型、同一套配置，每条 case 跑 3 次：
 
 <img src="eval/assets/level_curve.svg" width="720" alt="分层任务成功率：L1 30/30（100%）、L2 27/30（90%）、L3 15/27（56%）">
 
@@ -37,7 +37,7 @@ uv run python eval/run_eval.py --suite all --run-count 3 --artifact-dir eval/art
 
 > **口径**：上图只含本地自建 case 里进曲线的那些；两类被排除并在图上自陈——公开网站 5 条（全部 L1，本次 15/15 通过），其结果随目标站点变化而失效；`安全` 能力层 3 条（本次 9/9 通过），走确定性的正则/属性拦截，与分级判据无关，混进曲线等于给所在层白送满分。聚合成功率随 case 配比变化而变化，它衡量的是题目组成，不是 agent 能力——有信息量的是分层的那三个数。
 
-> **标签变更（2026-08-16）**：上图按 `eval-20260814` 运行当时的标签绘制。此后 L28 由 L2 改回 L3（判错，理由见[分级判据](eval/cases/case_schema.md)），按现行标签重算同一批数据是 **L1 33/33（100%）、L2 30/30（100%）、L3 18/33（55%）**——L2 与 L1 并列，单调性不再成立。artifact 与图刻意不追改：它们是那次运行的记录，`results.json` 里存的就是当时的标签，第三方复算得到的必然是图上这三个数。下一份 artifact 会按新标签重新测量。
+> **本图与当前题库不同步**：图上的数字是 `eval-20260814` 那次运行的记录，`results.json` 里存的就是当时的标签，第三方复算必然得到这三个数，所以 artifact 与图**刻意不追改**。此后题库有过四类改动：L28 与 L14 按判据重贴了分级、L16 退役、`安全` 层退出曲线、`long_list.html` 与 `form_validate.html` 两张页面按「页面文本约束」强化。**跨这些改动比较没有意义**，下一次全量运行重新建立基线。
 
 ---
 
@@ -191,7 +191,7 @@ uv run python main.py --task "..." --url "https://example.com" --task-id "L03"
 ### 4. 运行任务评测
 通过评测套件，您可以一键运行本地和公开任务评测，系统会自动统计成功率并在 `eval/` 目录生成 `eval_summary.md` 汇总报告：
 ```bash
-uv run python eval/run_eval.py --suite local     # 本地 32 条
+uv run python eval/run_eval.py --suite local     # 本地 31 条
 uv run python eval/run_eval.py --suite public    # 公开 5 条
 uv run python eval/run_eval.py --suite all       # 全部
 ```
@@ -226,7 +226,7 @@ uv run python eval/run_eval.py --suite all \
 - `--artifact-dir`：指定后生成 `summary.md` / `results.json` / `provenance.json`，不传则保持原有 `eval_summary.md` 行为。
 - `--archive-case-traces`：归档指定 case 的 `trace.jsonl`、`report.json` 和截图到 artifact 目录的 `traces/<case_id>/` 下。
 
-> ⚠️ **`--suite local` 需要先起本地静态服务**：本地 32 条 case 的目标页面是 `http://localhost:8080/*.html`，对应 `eval/pages/` 下的静态 HTML 集。跑 `--suite local`（或 `all`）前需另开一个终端起服务，否则所有 case 会因连接超时而集体判负：
+> ⚠️ **`--suite local` 需要先起本地静态服务**：本地 31 条 case 的目标页面是 `http://localhost:8080/*.html`，对应 `eval/pages/` 下的静态 HTML 集。跑 `--suite local`（或 `all`）前需另开一个终端起服务，否则所有 case 会因连接超时而集体判负：
 >
 > ```bash
 > uv run python -m http.server 8080 --directory eval/pages   # 标准库自带，零额外依赖
@@ -265,7 +265,7 @@ uv run pytest tests/ -q --cov=agent --cov=eval --cov-report=term-missing
 - [结构化结果](eval/artifacts/eval-20260814/results.json)
 - [运行溯源](eval/artifacts/eval-20260814/provenance.json)
 
-这是第一份 `--run-count 3` 的 artifact：37 条 case 共 111 次运行，零基础设施故障，证据完整性 111/111。除总表外，`summary.md` 还含按 `level` 和 `capability` 拆分的分层表；每条 case 的 `level` / `capability` / `run_index` 也随 `results.json` 一起序列化，因此分层成功率可以由第三方从该文件独立复算，不必相信 README 上的数字。
+这是第一份 `--run-count 3` 的 artifact：当时 37 条 case 共 111 次运行，零基础设施故障，证据完整性 111/111。除总表外，`summary.md` 还含按 `level` 和 `capability` 拆分的分层表；每条 case 的 `level` / `capability` / `run_index` 也随 `results.json` 一起序列化，因此分层成功率可以由第三方从该文件独立复算，不必相信 README 上的数字。
 
 > 多轮口径：`task_success_rate` 的分母是**运行次数**（111 减去基础设施故障），`stable_pass_rate` 的分母是**case 数**（每一轮都通过才计入）。两者回答的问题不同——前者是"随便挑一次运行，通过的概率有多大"，后者是"这条 case 是稳定过的，还是时过时不过"，差值即间歇性失败的规模。
 

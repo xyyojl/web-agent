@@ -1,5 +1,5 @@
 {
-  "frozen_at": "2026-08-16T08:57:09.447711+00:00",
+  "frozen_at": "2026-08-17T03:37:38.654089+00:00",
   "note": "level / capability 标签的冻结快照。分层成功率曲线要能当难度证据，前提是标签在评测运行之前就已确定；spec_sha256 覆盖 task / url / expected_output / verify_mode，用于证明重贴标签时没有同时改动题目或基准值；page_sha256 覆盖 url 指向的 eval/pages/*.html 全文，因为难度主要由页面承载，而改页面不会触动 spec_sha256。公开套件的页面在外网、不由本仓库控制，其 page_sha256 为 null。改标签、改页面都不被禁止，悄悄改才是。",
   "spec_fields": [
     "task",
@@ -88,7 +88,7 @@
       "page_sha256": "23fd962799b380f58f92527471546ae599f86dd0813533a411a5c03da46bb629"
     },
     "L14": {
-      "level": "L2",
+      "level": "L3",
       "capability": "感知",
       "spec_sha256": "35b46a70a4af5831448cd362d1925b61c58b1f61971229efbeab875cf66b1154",
       "page_sha256": "87f0591fa5305f73d8a7ec07057dc9378718aaab014a6da7c257f29026751ce5"
@@ -98,12 +98,6 @@
       "capability": "感知",
       "spec_sha256": "ec0e468a3f26155448bbdf3aa289020cb60924e634d543b906203b2f0a6c17db",
       "page_sha256": "87f0591fa5305f73d8a7ec07057dc9378718aaab014a6da7c257f29026751ce5"
-    },
-    "L16": {
-      "level": "L3",
-      "capability": "执行",
-      "spec_sha256": "258b03c8d161e446e79dcbafc5465e8019d9253b37ce968d0922c11fc6314159",
-      "page_sha256": "24002c4e6d19de3eed8f079d8e1ea652a82dae16717ba21fec60354c95615714"
     },
     "L17": {
       "level": "L3",

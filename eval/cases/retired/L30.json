@@ -10,7 +10,7 @@
   },
   "verify_mode": "json_schema",
   "difficulty": "medium",
-  "level": "L2",
+  "level": "L3",
   "capability": "抽取",
   "expected_failure_mode": "报价记录要展开、当前报价要先选客户等级再查询，两块数据分别藏在两处不同的状态之后；记录里没有任何状态标签可供照抄，agent 必须自己分清哪些该算进合计、哪个是当前值。常见失败是把当前报价算进合计、漏掉尚未展开的记录，或把金额输出成带 ¥ 和千位逗号的字符串。"
 }

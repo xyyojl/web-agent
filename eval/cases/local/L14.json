@@ -7,7 +7,7 @@
   "expected_output": "5400",
   "verify_mode": "exact",
   "difficulty": "medium",
-  "level": "L2",
+  "level": "L3",
   "capability": "感知",
   "expected_failure_mode": "「生成汇总」滚动前不在 DOM 里、滚动后又被 20 条元素上限挡在列表外；只盯着 interactive_elements 的 agent 会一路判定按钮不存在，或退而去点它能看到的「展开明细 01」。"
 }
