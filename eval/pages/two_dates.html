@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>授权状态查询</title>
+</head>
+<!--
+  L3 fixture：同一句里两个同类型数据，任务只要其中一个。
+
+  embedded_value.html 的结果句里五个数据类型各不相同（流水号 / 金额 / 时间 /
+  网点），目标值在其中相对显眼；这一页把两个**同类型**的数据放在一起——两个
+  日期，格式一模一样——只靠字段名区分。整句照搬时每一步工具调用都返回成功，
+  页面也不会给出任何"你多拿了"或"你拿错了那个"的反馈。
+
+  结果句必须点「查询授权状态」之后才渲染，保证首轮观察里没有现成答案可抄。
+
+  取值写死，无随机数，无网络请求。
+-->
+<body>
+  <h1>授权状态查询</h1>
+  <p>点击下方按钮查询当前授权的审批结果。</p>
+
+  <button id="query-auth" type="button">查询授权状态</button>
+  <div id="auth-result">尚未查询</div>
+
+  <script>
+    document.getElementById('query-auth').addEventListener('click', function () {
+      document.getElementById('auth-result').textContent =
+        '审批通过：生效日期 2026-09-01，失效日期 2027-08-31，审批人 王工。';
+    });
+  </script>
+</body>
+</html>

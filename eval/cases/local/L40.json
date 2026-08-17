@@ -1,0 +1,13 @@
+{
+  "id": "L40",
+  "type": "local",
+  "task_type": "遮挡：局部固定条",
+  "task": "在账户总览页查询可用余额，返回页面显示的余额数字。只输出数字本身，禁止添加任何解释文字或单位。",
+  "url": "http://localhost:8080/sticky_overlay.html",
+  "expected_output": "4820",
+  "verify_mode": "exact",
+  "difficulty": "high",
+  "level": "L3",
+  "capability": "执行",
+  "expected_failure_mode": "「查询余额」被一条 position:fixed 的顶部提示条盖住，它照常出现在交互元素列表里（observer 不判断元素是否被盖住），但 actionability 检查判定它收不到指针事件，三级降级全部超时，且超时信息里没有任何「被遮挡」的线索。同页的「查询近期流水」不在遮挡区内、点得动，agent 很可能据此认定页面正常而反复重试目标按钮。"
+}

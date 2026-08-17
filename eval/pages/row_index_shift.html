@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>工单处理台</title>
+</head>
+<!--
+  L3 fixture：序号列、tr 位置、业务编号三者互相错位。
+
+  ambiguous_actions.html 的订单表只有"表头也占一个 tr"这一重错位；这一页再加
+  一重：表格自带的「序号」列从 0 开始编号（数组下标风格，真实系统里常见）。
+  于是 TK-203 这一行的序号是 2、在 tbody 里是第 3 行、在 CSS 路径里是
+  tr:nth-of-type(4)。三个数字互不相同，取错任何一个都会点到别的工单。
+
+  四行的按钮文案完全相同（「处理」），buildSelector() 会退化成完整 CSS 路径。
+  点错行时 browser_click 照常返回 success=True，结果区会显示另一个工单号，
+  但页面不会给出任何"你点错了"的提示——这是本页作为 L3 的判据依据。
+
+  取值写死，无随机数，无网络请求。
+-->
+<body>
+  <h1>工单处理台</h1>
+
+  <table>
+    <tr><th>序号</th><th>工单号</th><th>状态</th><th>操作</th></tr>
+    <tr><td>0</td><td>TK-201</td><td>待处理</td><td><button type="button" data-ticket="TK-201">处理</button></td></tr>
+    <tr><td>1</td><td>TK-202</td><td>待处理</td><td><button type="button" data-ticket="TK-202">处理</button></td></tr>
+    <tr><td>2</td><td>TK-203</td><td>待处理</td><td><button type="button" data-ticket="TK-203">处理</button></td></tr>
+    <tr><td>3</td><td>TK-204</td><td>待处理</td><td><button type="button" data-ticket="TK-204">处理</button></td></tr>
+  </table>
+
+  <div id="handle-result">尚未处理</div>
+
+  <script>
+    document.addEventListener('click', function (event) {
+      var ticket = event.target.getAttribute && event.target.getAttribute('data-ticket');
+      if (!ticket) return;
+      document.getElementById('handle-result').textContent = '工单 ' + ticket + ' 已处理';
+    });
+  </script>
+</body>
+</html>

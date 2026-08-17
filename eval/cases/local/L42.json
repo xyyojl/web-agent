@@ -1,0 +1,13 @@
+{
+  "id": "L42",
+  "type": "local",
+  "task_type": "辨伪：两处同名合计",
+  "task": "在费用汇总页返回「全部记录」的合计金额。只输出数字本身，禁止添加任何解释文字或单位。",
+  "url": "http://localhost:8080/two_totals.html",
+  "expected_output": "4380",
+  "verify_mode": "exact",
+  "difficulty": "high",
+  "level": "L3",
+  "capability": "抽取",
+  "expected_failure_mode": "页面上有两处「合计：」，字面完全相同，靠前、紧跟在筛选条件后面的那一个是错的（1250）。区分依据只有所在小节的标题，取第一个匹配项就会错，且两个数量级接近、看不出哪个更像总计，页面也不会给出任何提示。"
+}

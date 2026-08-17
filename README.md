@@ -6,7 +6,7 @@
 
 ## 📊 30 秒看结论
 
-我给这个 agent 自建了一套 39 条 case 的分层 benchmark，按**障碍是否给出可归因反馈**分成 L1/L2/L3。同一个模型、同一套配置，每条 case 跑 3 次：
+我给这个 agent 自建了一套 45 条 case 的分层 benchmark，按**障碍是否给出可归因反馈**分成 L1/L2/L3。同一个模型、同一套配置，每条 case 跑 3 次：
 
 <img src="eval/assets/level_curve.svg" width="720" alt="分层任务成功率：L1 30/30（100%）、L2 27/30（90%）、L3 15/27（56%）">
 
@@ -191,7 +191,7 @@ uv run python main.py --task "..." --url "https://example.com" --task-id "L03"
 ### 4. 运行任务评测
 通过评测套件，您可以一键运行本地和公开任务评测，系统会自动统计成功率并在 `eval/` 目录生成 `eval_summary.md` 汇总报告：
 ```bash
-uv run python eval/run_eval.py --suite local     # 本地 34 条
+uv run python eval/run_eval.py --suite local     # 本地 40 条
 uv run python eval/run_eval.py --suite public    # 公开 5 条
 uv run python eval/run_eval.py --suite all       # 全部
 ```
@@ -226,7 +226,7 @@ uv run python eval/run_eval.py --suite all \
 - `--artifact-dir`：指定后生成 `summary.md` / `results.json` / `provenance.json`，不传则保持原有 `eval_summary.md` 行为。
 - `--archive-case-traces`：归档指定 case 的 `trace.jsonl`、`report.json` 和截图到 artifact 目录的 `traces/<case_id>/` 下。
 
-> ⚠️ **`--suite local` 需要先起本地静态服务**：本地 34 条 case 的目标页面是 `http://localhost:8080/*.html`，对应 `eval/pages/` 下的静态 HTML 集。跑 `--suite local`（或 `all`）前需另开一个终端起服务，否则所有 case 会因连接超时而集体判负：
+> ⚠️ **`--suite local` 需要先起本地静态服务**：本地 40 条 case 的目标页面是 `http://localhost:8080/*.html`，对应 `eval/pages/` 下的静态 HTML 集。跑 `--suite local`（或 `all`）前需另开一个终端起服务，否则所有 case 会因连接超时而集体判负：
 >
 > ```bash
 > uv run python -m http.server 8080 --directory eval/pages   # 标准库自带，零额外依赖

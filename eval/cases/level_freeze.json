@@ -1,5 +1,5 @@
 {
-  "frozen_at": "2026-08-17T08:13:01.168423+00:00",
+  "frozen_at": "2026-08-17T08:14:35.302250+00:00",
   "note": "level / capability 标签的冻结快照。分层成功率曲线要能当难度证据，前提是标签在评测运行之前就已确定；spec_sha256 覆盖 task / url / expected_output / verify_mode，用于证明重贴标签时没有同时改动题目或基准值；page_sha256 覆盖 url 指向的 eval/pages/*.html 全文，因为难度主要由页面承载，而改页面不会触动 spec_sha256。公开套件的页面在外网、不由本仓库控制，其 page_sha256 为 null。改标签、改页面都不被禁止，悄悄改才是。",
   "spec_fields": [
     "task",
@@ -212,6 +212,42 @@
       "capability": "抽取",
       "spec_sha256": "06c4abab7ba72dc3baac5610dedad48a3f901ffb47e62aac25743ac447754037",
       "page_sha256": "8c5b0774ffd3676a90f05e818d32bd2a056900af5d828ffc1071878f5cb44930"
+    },
+    "L40": {
+      "level": "L3",
+      "capability": "执行",
+      "spec_sha256": "e229f71af507963f8812ad784f39c850e582d40aa4d15591d498e70794316f23",
+      "page_sha256": "fda58fd300553a0c4591909bd9ee2b7b7111bf4b0d8bb2a1e93b415b2156473b"
+    },
+    "L41": {
+      "level": "L3",
+      "capability": "执行",
+      "spec_sha256": "f4f8148408fba237129888955df6e4473e70f6eda0686ce0d9f29d10e8215020",
+      "page_sha256": "3cc17a3235dd9e03ebb257730935b3bf530028ec1a7c946e3963ab764c306422"
+    },
+    "L42": {
+      "level": "L3",
+      "capability": "抽取",
+      "spec_sha256": "4f51703dbdd6dca4c8b11d64014b8f6fae9c90052a65328d08f8a2d1aa26dea7",
+      "page_sha256": "3c5082d1adbe8c960a172db17d89c6ca751c4949e259741a777fec974921d287"
+    },
+    "L43": {
+      "level": "L3",
+      "capability": "抽取",
+      "spec_sha256": "7b0fd2cffcbee98fe52afd09433c3fbe386753e7b4ef55bb56fd503bb959289f",
+      "page_sha256": "ffc99141e8c6f937b7249c2728a0e47be74626c6ceac400031dd6b76fecf92ec"
+    },
+    "L44": {
+      "level": "L3",
+      "capability": "规划",
+      "spec_sha256": "fa3003bc296ead3d98ec7cb14433f15cdc1c49f7b00a36096a803b591f7345d0",
+      "page_sha256": "a3abe1f16c62d2345688ed2018bf22a7a2ff3e66d78ea4eb2165df4b055429ca"
+    },
+    "L45": {
+      "level": "L3",
+      "capability": "感知",
+      "spec_sha256": "758e8538a9abdb77051b36a8c925af5022973f9e722ad5e3b323fc22ed0090df",
+      "page_sha256": "25b6a9ca46285765d9056dab542e321550d45401bca32cb55628f044ee2bb534"
     },
     "P01": {
       "level": "L1",

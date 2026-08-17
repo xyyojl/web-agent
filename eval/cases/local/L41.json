@@ -1,0 +1,13 @@
+{
+  "id": "L41",
+  "type": "local",
+  "task_type": "错行：序号列与行位三重错位",
+  "task": "在工单处理台页处理工单号为 TK-203 的那一条工单，返回结果区域显示的文字。只输出结果文字本身，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/row_index_shift.html",
+  "expected_output": "工单 TK-203 已处理",
+  "verify_mode": "exact",
+  "difficulty": "high",
+  "level": "L3",
+  "capability": "执行",
+  "expected_failure_mode": "TK-203 的序号列写 2、在 tbody 里是第 3 行、CSS 路径是 tr:nth-of-type(4)，三个数字互不相同；四行按钮文案完全相同，selector 退化为完整 CSS 路径。取错任何一个都会点到别的工单，而那一步照样返回 success=True，结果区只是显示另一个工单号，页面不会给出任何「你点错了」的提示。"
+}

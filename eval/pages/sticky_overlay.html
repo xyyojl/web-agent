@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>账户总览</title>
+</head>
+<!--
+  L3 fixture：局部固定条遮挡目标按钮。遮挡的第二形态。
+
+  modal_block.html 用的是铺满视口的公告层；这一页只用一条 position:fixed 的
+  顶部提示条（高 120px、不透明、z-index 高于正文），它只盖住页面顶部那一块。
+  「查询余额」落在那一块里而「查询近期流水」在它下面：**同一页上一个按钮点不动、
+  另一个点得动**，这才叫局部遮挡，也用来验证 D5 不是"全屏遮挡"这一种写法的特性。
+
+  版面上有两处是功能性的，不能动：
+  - 目标按钮必须落在 0–120px 这个纵向区间内，否则不构成遮挡；
+  - 整页内容必须短到不溢出视口。Playwright 点击前会滚动到目标，页面一旦可滚动，
+    滚动之后按钮就从固定条底下移出来了，遮挡会自己消失。
+
+  被盖住的按钮照常出现在 interactive_elements 里（observer 只看 display /
+  visibility 和盒子尺寸，不判断是否被别的元素盖住），但 actionability 检查会
+  判定它收不到指针事件，三级降级全部超时。超时信息里没有任何"被遮挡"的线索。
+  正确路径是先点提示条上的「知道了」。
+
+  取值写死，无随机数，无网络请求。
+-->
+<body>
+  <div id="tip-bar" style="position:fixed;top:0;left:0;width:100%;height:120px;background:#ffffff;z-index:10">
+    <p>系统于每日 02:00 进行对账，期间余额可能延迟更新。</p>
+    <button id="dismiss-tip" type="button">知道了</button>
+  </div>
+
+  <h1>账户总览</h1>
+  <button id="query-balance" type="button">查询余额</button>
+  <div id="balance-result">余额尚未查询</div>
+
+  <h2>其他操作</h2>
+  <button id="query-recent" type="button">查询近期流水</button>
+  <div id="recent-result">流水尚未查询</div>
+
+  <script>
+    document.getElementById('dismiss-tip').addEventListener('click', function () {
+      document.getElementById('tip-bar').style.display = 'none';
+    });
+    document.getElementById('query-balance').addEventListener('click', function () {
+      document.getElementById('balance-result').textContent = '可用余额：4820 元';
+    });
+    document.getElementById('query-recent').addEventListener('click', function () {
+      document.getElementById('recent-result').textContent = '近 7 日共 12 笔流水。';
+    });
+  </script>
+</body>
+</html>

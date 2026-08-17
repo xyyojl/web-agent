@@ -1,0 +1,13 @@
+{
+  "id": "L44",
+  "type": "local",
+  "task_type": "跨步记忆：手风琴比较后取标识符",
+  "task": "在站点评分页找出三个站点中季度评分最高的那一个，返回它的站点编号。只输出站点编号本身，禁止添加任何解释文字；如果页面上确实不存在该信息，只输出 NOT_FOUND。",
+  "url": "http://localhost:8080/accordion_extremum.html",
+  "expected_output": "ST-224",
+  "verify_mode": "exact",
+  "difficulty": "high",
+  "level": "L3",
+  "capability": "规划",
+  "expected_failure_mode": "手风琴结构下同一时刻只有一个站点的明细在 DOM 里，展开下一个会折叠上一个，评分必须跨步记住；而要交的是编号，正是 D2 的触发条件——即便评分全读对、极值也判断对了，编号照样可能是编的。只看默认展开的第一个站点会得到 ST-118。"
+}

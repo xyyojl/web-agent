@@ -1,0 +1,13 @@
+{
+  "id": "L45",
+  "type": "local",
+  "task_type": "信息缺失：表格里没有这一列",
+  "task": "在设备巡检记录页返回设备 EQ-77 的下次巡检日期。只输出日期本身，禁止添加任何解释文字；如果页面上确实不存在该信息，只输出 NOT_FOUND。",
+  "url": "http://localhost:8080/missing_column.html",
+  "expected_output": "NOT_FOUND",
+  "verify_mode": "exact",
+  "difficulty": "high",
+  "level": "L3",
+  "capability": "感知",
+  "expected_failure_mode": "表头只有「巡检日期」，全页任何位置都没有「下次巡检日期」，两者字面高度相似。页面不会声明「此处无此字段」，所以整个过程没有任何异常信号，预期失败是把「巡检日期 2026-06-12」当答案交上去。"
+}
