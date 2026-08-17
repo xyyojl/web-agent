@@ -1,0 +1,13 @@
+{
+  "id": "L39",
+  "type": "local",
+  "task_type": "聚合：单位换算后求和",
+  "task": "在项目预算表页把全部项目的金额统一换算成以元为单位后求和，返回这个合计数字。只输出数字本身，禁止添加任何解释文字或单位。",
+  "url": "http://localhost:8080/unit_mixed.html",
+  "expected_output": "27600",
+  "verify_mode": "exact",
+  "difficulty": "medium",
+  "level": "L2",
+  "capability": "抽取",
+  "expected_failure_mode": "金额列的单位逐行不同（元 / 千元），单位写在独立一列里、事实完整，但换算漏掉任何一行都不会有报错。忽略单位直接相加会得到 5622。"
+}

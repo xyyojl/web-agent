@@ -1,0 +1,13 @@
+{
+  "id": "L38",
+  "type": "local",
+  "task_type": "聚合：逐行乘法后过滤求和",
+  "task": "在订单明细核算页统计所有状态为「已确认」的行的金额之和，每行金额为该行单价乘以数量。只输出这个合计数字本身，禁止添加任何解释文字或单位。",
+  "url": "http://localhost:8080/line_total.html",
+  "expected_output": "474",
+  "verify_mode": "exact",
+  "difficulty": "medium",
+  "level": "L2",
+  "capability": "抽取",
+  "expected_failure_mode": "每行金额不在页面上，必须先算单价×数量再按状态过滤再求和，三步都可能出错。只看首批 5 条会得到 200——一个看起来完全合理、且没有任何报错提示它漏了 7 行的错值。"
+}

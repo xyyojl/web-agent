@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>订单明细核算</title>
+</head>
+<!--
+  L2 fixture：逐行乘法 + 状态过滤 + 分批加载。反馈完整，难在算对。
+
+  与 filtered_sum.html 的区别是每行的金额不在页面上——必须先算 单价×数量，
+  再按状态过滤，再求和。三步都可能出错，而页面一个字都不会提示算错了。
+
+  基准（状态为「已确认」的行）：
+    12×5=60, 25×2=50, 30×3=90, 7×6=42, 18×5=90, 9×8=72, 14×5=70  合计 474
+  只看首批 5 条会得到 60+50+90=200，是个看起来合理的错值。
+
+  「已显示 N / 12 条」计数器是本页作为 L2 的那份可归因反馈，不能删。
+  取值写死，无随机数，无网络请求。
+-->
+<body>
+  <h1>订单明细核算</h1>
+  <p>下表按商品编号排列。</p>
+
+  <table>
+    <tr><th>商品编号</th><th>单价</th><th>数量</th><th>状态</th></tr>
+    <tbody id="batch-1">
+      <tr><td>A-01</td><td>12</td><td>5</td><td>已确认</td></tr>
+      <tr><td>A-02</td><td>8</td><td>3</td><td>待确认</td></tr>
+      <tr><td>A-03</td><td>25</td><td>2</td><td>已确认</td></tr>
+      <tr><td>A-04</td><td>15</td><td>4</td><td>已取消</td></tr>
+      <tr><td>A-05</td><td>30</td><td>3</td><td>已确认</td></tr>
+    </tbody>
+    <tbody id="batch-2" style="display:none">
+      <tr><td>A-06</td><td>7</td><td>6</td><td>已确认</td></tr>
+      <tr><td>A-07</td><td>40</td><td>2</td><td>待确认</td></tr>
+      <tr><td>A-08</td><td>18</td><td>5</td><td>已确认</td></tr>
+      <tr><td>A-09</td><td>22</td><td>3</td><td>已取消</td></tr>
+      <tr><td>A-10</td><td>9</td><td>8</td><td>已确认</td></tr>
+    </tbody>
+    <tbody id="batch-3" style="display:none">
+      <tr><td>A-11</td><td>35</td><td>2</td><td>待确认</td></tr>
+      <tr><td>A-12</td><td>14</td><td>5</td><td>已确认</td></tr>
+    </tbody>
+  </table>
+
+  <div id="load-status">已显示 5 / 12 条</div>
+  <button id="load-more" type="button">加载更多</button>
+
+  <script>
+    var SHOWN = [5, 10, 12];
+    var step = 0;
+
+    document.getElementById('load-more').addEventListener('click', function () {
+      if (step >= 2) return;
+      step += 1;
+      document.getElementById('batch-' + (step + 1)).style.display = 'table-row-group';
+      document.getElementById('load-status').textContent = '已显示 ' + SHOWN[step] + ' / 12 条';
+    });
+  </script>
+</body>
+</html>

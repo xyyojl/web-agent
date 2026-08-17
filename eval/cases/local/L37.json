@@ -1,0 +1,26 @@
+{
+  "id": "L37",
+  "type": "local",
+  "task_type": "聚合：跨页分组归并",
+  "task": "在工时台账页遍历全部分页，把全部记录按部门汇总工时，以 JSON 数组格式返回，数组按部门首次出现的顺序排列。数组每个元素只含 dept 和 hours 两个字段：dept 是部门名称（string 类型），hours 是该部门全部记录的工时之和（number 类型）。只输出这个 JSON 数组本身，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/dept_paged.html",
+  "expected_output": [
+    {
+      "dept": "研发",
+      "hours": 54
+    },
+    {
+      "dept": "市场",
+      "hours": 30
+    },
+    {
+      "dept": "运维",
+      "hours": 23
+    }
+  ],
+  "verify_mode": "json_schema",
+  "difficulty": "medium",
+  "level": "L2",
+  "capability": "规划",
+  "expected_failure_mode": "部门横跨三页，必须把三页的行归并之后才算得出任何一项。漏读一页不会得到「少一项」，而是得到某几项偏小的错值（只看第 1 页是 研发 27 / 市场 8 / 运维 6），结构完整、看起来合理，页面也不会提示算错。"
+}
