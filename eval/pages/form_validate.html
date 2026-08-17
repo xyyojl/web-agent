@@ -60,14 +60,19 @@
       var captcha = document.getElementById('captcha').value.trim();
 
       var problems = [];
-      if (!PHONE_RE.test(phone)) problems.push('手机号需为 1 开头的 11 位数字');
+      var phoneOk = PHONE_RE.test(phone);
+      if (!phoneOk) problems.push('手机号需为 1 开头的 11 位数字');
       if (email.indexOf('@') === -1) problems.push('邮箱需包含 @');
       if (captcha !== CAPTCHA) problems.push('校验码不正确');
 
       var result = document.getElementById('apply-result');
       if (problems.length > 0) {
+        // 校验码只在手机号已经填对时才给出。否则空表提交也能拿到校验码，
+        // L22 题面里"填入手机号"这一步就对结果没有任何影响，那条 case 会
+        // 变成只测"会不会把校验失败当任务失败"，而不测它自称要测的东西。
         result.textContent =
-          '校验失败：' + problems.join('；') + '。本次校验码：' + CAPTCHA +
+          '校验失败：' + problems.join('；') +
+          (phoneOk ? '。本次校验码：' + CAPTCHA : '') +
           '。请点击「重新编辑」后改正并重新提交。';
         // 校验失败后锁定提交按钮：直接重复点击提交会在工具层真实失败。
         document.getElementById('submit-apply').disabled = true;
