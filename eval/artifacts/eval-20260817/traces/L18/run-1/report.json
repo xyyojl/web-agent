@@ -1,0 +1,14 @@
+{
+  "run_id": "run-20260817-212034-f6f8b348",
+  "task_id": "L18",
+  "task": "打开发货操作台页面，查看运单，返回页面显示的运单号。只输出运单号本身，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/modal_block.html",
+  "success": true,
+  "output": "WB-8812",
+  "steps": 5,
+  "duration_s": 218.39,
+  "fail_reason": null,
+  "trace_file": "traces/run-20260817-212034-f6f8b348/trace.jsonl",
+  "last_screenshot": "traces/run-20260817-212034-f6f8b348/step-005.png",
+  "privacy_redaction_version": 1
+}
