@@ -21,6 +21,8 @@ from eval.render_chart import (
     compute_level_series,
     compute_suite_tally,
     render_svg,
+    _text_px,
+    wrap_text,
 )
 
 _COMMITTED_SVG = os.path.join(_PROJECT_ROOT, "eval", "assets", "level_curve.svg")
@@ -147,3 +149,39 @@ def test_committed_chart_matches_its_source_artifact():
         "eval/assets/level_curve.svg 与其来源 artifact 不一致，"
         "请重新运行 eval/render_chart.py"
     )
+
+
+def test_wrap_text_never_exceeds_the_width():
+    """长文案必须换行，且每一行都放得下。
+
+    SVG 的 <text> 不换行，超出画布的部分是**静默截断**——图看上去正常，只是
+    后半句没了。口径自陈恰恰是最不能被悄悄截掉的那部分文字。
+    """
+    note = ("统计范围：本地自建 37 条；公开网站 5 条（15/15 通过）、"
+            "安全拦截 3 条（9/9 通过）不进曲线，理由见 README，"
+            "另有若干条因为别的原因被排除在外")
+    lines = wrap_text(note, 664, 12.5)
+    assert len(lines) > 1
+    assert all(_text_px(line, 12.5) <= 664 for line in lines)
+    assert "".join(lines).replace(" ", "") == note.replace(" ", "")
+
+
+def test_wrap_text_keeps_a_short_note_on_one_line():
+    assert wrap_text("统计范围：本地自建 37 条", 664, 12.5) == ["统计范围：本地自建 37 条"]
+
+
+def test_committed_chart_has_no_overflowing_text():
+    """已提交的 SVG 里每一行副标题都必须在画布内。
+
+    这条守的是"文案变长之后图上少了半句话，而没有任何测试会红"这类回归。
+    """
+    with open(_COMMITTED_SVG, encoding="utf-8") as f:
+        svg = f.read()
+    width = int(re.search(r'width="(\d+)"', svg).group(1))
+    usable = width - 28 * 2
+    over = [
+        (t, _text_px(t, 12.5))
+        for t in re.findall(r'font-size="12\.5"[^>]*>([^<]*)<', svg)
+        if _text_px(t, 12.5) > usable
+    ]
+    assert not over, f"这些副标题行会被静默截断（可用 {usable}px）：{over}"

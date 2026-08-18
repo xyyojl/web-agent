@@ -55,6 +55,7 @@ _BAR_MAX_W = 452      # 100% 对应的长度
 _BAR_H = 26
 _ROW_H = 62
 _HEADER_H = 106
+_SCOPE_LINE_H = 17   # 口径自陈换行后每多一行的行高
 _FOOTER_H = 54
 _CORNER = 4           # 数据端圆角
 
@@ -171,20 +172,51 @@ def _scope_note(
     safety_tally: tuple[int, int, int] | None = None,
 ) -> str:
     local_cases = sum(int(row["case_count"]) for row in series)
-    note = f"统计范围：本地自建 {local_cases} 条 case"
+    note = f"统计范围：本地自建 {local_cases} 条"
+    excluded = []
     if public_tally and public_tally[1]:
         success, total, cases = public_tally
-        note += (
-            f"；公开网站 {cases} 条（全部 L1）不进曲线——其结果随站点变化而失效，"
-            f"本次 {success}/{total} 通过"
-        )
+        excluded.append(f"公开网站 {cases} 条（{success}/{total} 通过）")
     if safety_tally and safety_tally[1]:
         success, total, cases = safety_tally
-        note += (
-            f"；安全拦截 {cases} 条不进曲线——确定性拦截，与分级判据无关，"
-            f"本次 {success}/{total} 通过"
-        )
+        excluded.append(f"安全拦截 {cases} 条（{success}/{total} 通过）")
+    if excluded:
+        note += "；" + "、".join(excluded) + "不进曲线，理由见 README"
     return note
+
+
+# CJK 与 ASCII 在同一字号下宽度差约一倍，按字符类别分别估算才不会误判。
+_CJK_W_RATIO = 1.0
+_ASCII_W_RATIO = 0.55
+
+
+def _text_px(text: str, font_size: float) -> float:
+    cjk = sum(1 for ch in text if ord(ch) > 0x2E80)
+    return (cjk * _CJK_W_RATIO + (len(text) - cjk) * _ASCII_W_RATIO) * font_size
+
+
+def wrap_text(text: str, max_px: float, font_size: float) -> list[str]:
+    """把一行文字按可用宽度拆成多行。
+
+    SVG 的 `<text>` 不会自动换行，超出画布的部分是**静默截断**的——图看上去
+    正常，只是后半句没了。口径自陈恰恰是最不能被悄悄截掉的那部分文字，所以
+    这里按估算宽度主动拆行，而不是指望文案永远够短。
+
+    优先在「；」「，」这类停顿处断开，断不开时按字符硬切，保证不会溢出。
+    """
+    lines: list[str] = []
+    rest = text
+    while rest and _text_px(rest, font_size) > max_px:
+        cut = len(rest)
+        while cut > 1 and _text_px(rest[:cut], font_size) > max_px:
+            cut -= 1
+        brk = max(rest.rfind(sep, 0, cut) for sep in ("；", "，", "、", " "))
+        brk = cut if brk <= 0 else brk + 1
+        lines.append(rest[:brk].rstrip())
+        rest = rest[brk:].lstrip()
+    if rest:
+        lines.append(rest)
+    return lines
 
 
 def build_svg(outcomes: list[CaseOutcome], provenance: dict, source_dir: str = "") -> str:
@@ -219,8 +251,10 @@ def render_svg(
     副标题里交代口径——排除可以，隐瞒不行。
     """
     run_count = provenance.get("run_count", 1)
-    scope_note = _scope_note(series, public_tally, safety_tally)
-    height = _HEADER_H + _ROW_H * len(series) + _FOOTER_H
+    scope_lines = wrap_text(
+        _scope_note(series, public_tally, safety_tally), _WIDTH - _PAD_X * 2, 12.5)
+    header_h = _HEADER_H + _SCOPE_LINE_H * (len(scope_lines) - 1)
+    height = header_h + _ROW_H * len(series) + _FOOTER_H
 
     alt = "；".join(
         f"{row['level']} {row['success']}/{row['total']}"
@@ -243,13 +277,16 @@ def render_svg(
         f'{f"；每条 case 跑 {run_count} 次" if run_count > 1 else ""}</text>',
         # 口径必须自陈：本图只含自建的本地 case，公开网站那 5 条按 artifact
         # 自身的时效性声明不进曲线，但要在图上说明它们存在、结果如何。
-        f'<text x="{_PAD_X}" y="78" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,'
-        f'Helvetica,Arial,sans-serif" font-size="12.5" fill="{_TEXT_SECONDARY}">'
-        f'{_escape(scope_note)}</text>',
     ]
+    for i, line in enumerate(scope_lines):
+        lines.append(
+            f'<text x="{_PAD_X}" y="{78 + i * _SCOPE_LINE_H}" '
+            f'font-family="-apple-system,BlinkMacSystemFont,Segoe UI,'
+            f'Helvetica,Arial,sans-serif" font-size="12.5" fill="{_TEXT_SECONDARY}">'
+            f'{_escape(line)}</text>')
 
     for idx, row in enumerate(series):
-        top = _HEADER_H + idx * _ROW_H
+        top = header_h + idx * _ROW_H
         bar_y = top + 6
         width = _BAR_MAX_W * row["ratio"]
         label_x = _BAR_X + max(width, 0) + 12
