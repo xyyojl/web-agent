@@ -347,6 +347,14 @@ uv run python eval/run_ablation.py --suite local \
   `eval/artifacts/**/traces/**` 的 PR 必须填写 PR 模板的 **Artifact archive rationale** 栏目；CI 会校验 case ID 与变更目录完全一致，以及必要性、截图范围及 robots/ToS 与第三方数据风险核验均已说明。
 - `eval/artifacts/` 下超过 90 天且未被 README 引用的历史 artifact，允许在后续清理性 PR 中整体删除（不视为破坏可复核性，因为 README 只应引用当前有效 artifact）。
 
+**归档哪几条 trace：按机制选，不按当轮成绩选。**
+
+`--archive-case-traces` 收的是一份 case ID 列表，而归档动作发生在**全部运行跑完之后**（`write_artifact()` 拿着完整结果去 `traces/` 里拷）。所以技术上不存在"跑之前必须知道结果"的限制，但参数形式要求先给出清单，于是清单怎么定就成了一个判断题。判据两条：
+
+1. **清单按失败机制组织，一个机制一条代表。** 机制跨轮次稳定（遮挡、信息不存在、跨步记忆……），而某条 case 这一轮挂几次是会漂的。若按"挑本轮 0/3 的"来选，README 的叙述就会跟着成绩换人——这一轮该讲 L17/L19/L37/L44，下一轮又是另一批。按机制选则相反：L18 从 `eval-20260814` 的 0/3 变成 0817 的 1/3，故事不但成立，**那个变化本身还成了论点**。
+2. **凡是 README 里做了步级断言的 case，必须在清单里。** 因为 `results.json` 只到 case 级——输出、步数、失败原因；步级的 action / reason / selector 只存在于 `trace.jsonl`。"某一步的 reason 里写着什么""连点了三次同一个 selector""一次 `extract` 都没发"这类说法，不归档就等于写了一句读者无法核对的话。
+
+
 **已归档 trace 的审计理由**（`eval/artifacts/eval-20260817/traces/`）：
 
 - `L18`：遮挡导致点击超时，同时是 `recovery_rate` 分母的主要来源；`L27`：目标字段不存在时把字面相近项当答案；`L28`：跨步记忆失效后输出页面上不存在的标识符。三条都是 README 顶部结论直接引用的失败模式——**归档它们，是为了让顶部那几句话可以逐步核对**，而不只是看一个 pass/fail。`results.json` 只到 case 级（输出、步数、失败原因），步级的 action / reason / selector 只在 `trace.jsonl` 里。
