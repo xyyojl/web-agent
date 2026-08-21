@@ -293,7 +293,7 @@ uv run python eval/run_ablation.py --suite local \
 >
 > **模型快照说明**：`model` 字段记录的是供应商别名，供应商可能对别名指向的底层模型做未公示更新，历史 artifact 的可复现性受此限制（详见 artifact 中的 `model_pinning_caveat` 字段）。
 
-当前消融结论仅以 [ablation-20260730 artifact](eval/artifacts/ablation-20260730/ablation_results.json) 为准：在 L01–L10 上每 case 运行 3 次（每组 30 条纳入 runs），DOM-only 成功率为 28/30、DOM+Vision 为 30/30（+2）；平均步数分别为 2.367 与 2.100，DOM+Vision 相对降幅约 11.3%，但部分来自 DOM-only 失败 run 的高步数，排除后降幅收窄。两条 DOM-only 失败均仅出现在第 1 轮，尚不能证明 Vision 具有稳定优势。详见 [消融报告](eval/ablation_report.md)。
+当前消融结论仅以 [ablation-20260730 artifact](eval/artifacts/ablation-20260730/ablation_results.json) 为准：在 L01–L10 上每 case 运行 3 次（每组 30 条纳入 runs），DOM-only 成功率为 28/30、DOM+Vision 为 30/30（+2）；平均步数分别为 2.367 与 2.100，DOM+Vision 相对降幅约 11.3%，但部分来自 DOM-only 失败 run 的高步数，排除后降幅收窄。**但这份实验不具备区分度**：L01–L10 全部位于 L1 层，两组成绩都贴着天花板；那 +2 的两次差异经 trace 逐条核对，分别是抽取输出多了一对引号、以及 LLM Judge 返回缺少 `reason` 字段，都属于验证侧故障，与视觉模态无关。因此它不是 Vision 优势的弱证据，而是关于 Vision 的**零证据**。重做设计应改在 L2/L3 上运行并预先注册假设，详见 [消融报告](eval/ablation_report.md)。
 
 ### Trace 格式说明（trace_schema_version=3）
 
