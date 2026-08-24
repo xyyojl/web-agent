@@ -23,17 +23,17 @@
 
 > **30 秒版（面试开场用）**
 >
-> **这是一个基于 LLM 的 Web Agent，用 AgentController 统一编排六个职责单一的子组件：WebPlanner 做推理规划、BrowserStateObserver 感知页面状态、ActionSelector 做工具调用决策、PlaywrightExecutor 执行浏览器操作、TraceLogger 记录每步执行证据、Verifier 自动评测任务结果。系统支持信息查找、页面导航、表单填写、结构化抽取四类任务，有完整的 Eval 体系和失败追溯机制。**
+> **这是一个基于 LLM 的 Web Agent，按职责分为七层（L0~L6）：L0 编排层 AgentController 统一调度另外六层——BrowserStateObserver 感知页面状态、WebPlanner 做推理规划、ActionSelector 做工具调用决策、PlaywrightExecutor 执行浏览器操作、TraceLogger 记录每步执行证据、Verifier 自动评测任务结果。系统支持信息查找、页面导航、表单填写、结构化抽取四类任务，有完整的 Eval 体系和失败追溯机制。**
 
 > **5 秒版（简历一行描述）**
 >
-> LLM 驱动的 Web Agent：六层组件协作，覆盖感知 → 推理 → 决策 → 执行 → 记录 → 评测全链路，含 15 条 Eval case 和多模态消融实验。
+> LLM 驱动的 Web Agent：七层（L0~L6）协作，覆盖编排 → 感知 → 推理 → 决策 → 执行 → 记录 → 评测全链路，含 45 条分层 Eval case 和多模态消融实验。
 
 ## 2. 分层架构视图
 
 ### 2.1 架构分层
 
-系统按职责分为六层，每层只做一件事，层间通过 TypedDict 数据结构单向传递：
+系统按职责分为七层（L0~L6），每层只做一件事，层间通过 TypedDict 数据结构单向传递：
 
 | **层级** | **层名** | **组件** | **核心职责** | **输出数据** |
 | --- | --- | --- | --- | --- |
@@ -125,7 +125,7 @@
 | **选项** | A. 一次 LLM 调用同时输出计划和动作 B. 两次独立调用（Planner + Selector） |
 | **选择** | B — 两次调用，职责分离 |
 | **理由** | 合并后 Prompt 职责混乱，格式约束互相干扰；拆分后 Planner 可以「想清楚再说」，Selector 只负责格式化输出，各自优化互不影响 |
-| **取舍** | 每步多一次 LLM 调用，延迟和成本增加约 50%；换来推理质量提升和 Prompt 可维护性 |
+| **取舍** | 每步多一次 LLM 调用；换来推理质量提升和 Prompt 可维护性。**「增加约 50%」是设计期估算，至今未实测**——按每步 LLM 调用次数算应是翻倍，端到端延迟则被浏览器操作稀释，实际增幅取决于两者占比。要判断该不该合并回一次调用，需先分别统计两条链路的失败率与 token 消耗。 |
 
 **ADR-04 Selector 三级降级策略**
 
@@ -353,7 +353,7 @@ CLEANUP ──► [结束]
 
 | **阶段** | **名称** | **新增能力** | **架构变化** | **面试价值** |
 | --- | --- | --- | --- | --- |
-| **V1** | MVP （当前） | 4 类任务 · 15 条 Eval · DOM 感知 · Trace | 6 层组件 · 单 BrowserContext · 本地运行 | 基础工程能力展示 |
+| **V1** | MVP （已完成） | 4 类任务 · 15 条 Eval · DOM 感知 · Trace | 7 层（L0~L6） · 单 BrowserContext · 本地运行 | 基础工程能力展示 |
 | **V2** | 多模态 Vision | 截图 + Vision LLM · DOM+Vision 消融实验 · 成功率对比报告 | Observer 增加 Vision 分支 · 新增 VisionObserver 策略类 | 研究思维 · 数据驱动 · 控制变量实验 |
 | **V3** | 失败分析 Analysis | LLM 分析 trace 给出根因 · 自动修复建议 · 失败模式分类 | 新增 FailureAnalyzer 组件 · TraceLogger 输出结构化摘要 | Agent 工程闭环 · 可观测性意识 |
 | **V4** | 记忆层 Memory | 成功 selector 策略持久化 · 跨任务经验复用 · 冷启动加速 | 新增 MemoryStore · ActionSelector 查询 Memory 后再调 LLM | Agent 学习能力 · 长期记忆设计 |

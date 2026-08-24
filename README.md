@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/xyyojl/web-agent/actions/workflows/test.yml/badge.svg)](https://github.com/xyyojl/web-agent/actions/workflows/test.yml)
 
-这是一个基于 LLM 的 Web Agent，用 AgentController 统一编排六层职责单一的子组件（感知 → 推理 → 决策 → 执行 → 记录 → 评测），覆盖信息查找、页面导航、表单填写、结构化抽取四类任务，含完整 Eval 体系与失败追溯机制。
+这是一个基于 LLM 的 Web Agent，按职责分为七层（L0~L6）：L0 编排层 AgentController 统一调度另外六层（感知 → 推理 → 决策 → 执行 → 记录 → 评测）。覆盖信息查找、页面导航、表单填写、结构化抽取四类任务，含完整 Eval 体系与失败追溯机制。
 
 ---
 
