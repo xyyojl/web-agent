@@ -10,7 +10,9 @@ class AgentConfig:
     step_delay:         float = 0.5
     obs_max_elements:   int   = 20
     obs_text_limit:     int   = 3000
-    llm_timeout:        int   = 30
+    # 60 而不是 30：实测超时触发后约 30s 就能拿到 200，说明 30s 卡在请求本该
+    # 成功的位置上，打断只会把一个大 prompt 重发给已经过载的端点。
+    llm_timeout:        int   = 60
     browser_timeout:    int   = 15000
     open_retry:         int   = 2
     llm_retry:          int   = 3

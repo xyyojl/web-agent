@@ -43,7 +43,10 @@ def _get_shared_anthropic_client() -> anthropic.AsyncAnthropic:
         api_key = os.environ.get("ANTHROPIC_API_KEY")
         if not api_key:
             raise LLMError("未配置 ANTHROPIC_API_KEY，无法调用 LLM", stage="request")
-        _shared_anthropic_client = anthropic.AsyncAnthropic()
+        # max_retries=0：重试只保留 call_with_retry 这一层。SDK 默认重试 2 次，
+        # 两层叠加会让一次逻辑调用最坏发出 9 个 HTTP 请求，而 SDK 那层对
+        # llm_usage 的 calls 计数和本模块的日志都不可见。
+        _shared_anthropic_client = anthropic.AsyncAnthropic(max_retries=0)
     assert _shared_anthropic_client is not None  # 帮助静态类型检查器收窄为非 Optional
     return _shared_anthropic_client
 

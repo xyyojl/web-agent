@@ -484,7 +484,7 @@ class AgentConfig:
     step_delay:       float = 0.5                  # 步间延迟（秒）
     obs_max_elements: int   = 20                   # Observer 最多元素数
     obs_text_limit:   int   = 3000                 # 可见文本截断字数
-    llm_timeout:      int   = 30                   # LLM 调用超时（秒）
+    llm_timeout:      int   = 60                   # LLM 调用超时（秒）
     browser_timeout:  int   = 15000                # 浏览器操作超时（ms）
     llm_retry:        int   = 3                    # LLM 失败重试次数
     trace_dir:        str   = 'traces'             # Trace 输出目录

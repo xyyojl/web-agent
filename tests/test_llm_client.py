@@ -187,3 +187,17 @@ def test_get_shared_client_raises_llm_error_without_api_key(monkeypatch):
 
     with pytest.raises(LLMError):
         llm_client_module._get_shared_anthropic_client()
+
+
+def test_shared_client_disables_sdk_level_retries(monkeypatch):
+    """SDK 自带的重试必须关掉，重试只保留 call_with_retry 这一层。
+
+    两层叠加时一次逻辑调用最坏发出 3 × 3 = 9 个 HTTP 请求，且 SDK 那层既不进
+    llm_usage 的 calls 计数，也不出现在本模块的重试日志里——"第 N/3 次尝试"
+    会不再是字面意思。
+    """
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    import agent.llm_client as llm_client_module
+
+    llm_client_module._shared_anthropic_client = None
+    assert llm_client_module._get_shared_anthropic_client().max_retries == 0
