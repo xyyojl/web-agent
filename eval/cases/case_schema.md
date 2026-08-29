@@ -129,6 +129,8 @@ L2/L3 的 case 是按"预期让当前 agent 失败"设计的，**不得**为了�
 
 ## 与 `agent/types.py` 的关系
 
-`agent/types.py` 里的 `EvalCase` TypedDict 目前仍只声明前 8 个字段，没有 `level` /`capability` / `expected_failure_mode`。这不影响运行：`load_cases()` 走的是 `json.load()`，TypedDict 只在静态检查阶段起约束作用，运行期不会校验多余键；`Verifier` 也只读`id` / `task` / `expected_output` / `verify_mode` / `type`。
+本文件是字段口径的**权威定义**；`agent/types.py` 的 `EvalCase` TypedDict 是它在代码里的镜像，两者字段名由 `tests/test_docs_config_contract.py` 的契约测试校验，不一致即失败。
 
-之所以没有同步 TypedDict，是因为本次改动的范围明确限定在 `eval/` 内、不修改 `agent/`。后续如果要让静态检查也覆盖这三个字段，需要在 `agent/types.py` 的 `EvalCase` 中补上同名字段（建议用 `NotRequired` 以兼容尚未回填的历史 case）。
+TypedDict 只在静态检查阶段起约束作用：`load_cases()` 走的是 `json.load()`，运行期既不校验缺字段也不拒绝多余键（`Verifier` 实际只读 `id` / `task` / `expected_output` / `verify_mode` / `type`）。运行期真正的守护是 `level_freeze.json` 加 `tests/test_level_freeze.py`。
+
+上表的 11 个字段在 TypedDict 里全部声明为必填——`eval/cases/` 下的 case 文件（含 `retired/`）实测无一缺项。此处曾建议改用 `NotRequired` 以兼容尚未回填的历史 case，那批 case 早已补齐，再留可选只会让静态检查放过真正缺字段的新 case。

@@ -38,3 +38,45 @@ def test_readme_distinguishes_default_and_artifact_model():
     assert f"`{provenance['model']}`" in readme
     assert "eval/artifacts/eval-20260727/provenance.json" in readme
     assert f"`generated_at`: `{provenance['generated_at']}`" in readme
+
+
+_CASE_SCHEMA = _ROOT / "eval" / "cases" / "case_schema.md"
+
+
+def _schema_field_table() -> list[tuple[str, str]]:
+    """解析 case_schema.md「字段表」那一张表，返回 [(字段名, 是否必填)]。
+
+    只取该小节内的表：文件后面还有 level / capability 两张表，它们第一列放的是
+    取值而不是字段名，混进来会把契约校验变成噪声。
+    """
+    text = _CASE_SCHEMA.read_text(encoding="utf-8")
+    section = text.split("## 字段表", 1)[1].split("\n## ", 1)[0]
+    rows = []
+    for line in section.splitlines():
+        match = re.match(r"^\|\s*`([^`]+)`\s*\|\s*([^|]+?)\s*\|", line)
+        if match:
+            rows.append((match.group(1), match.group(2)))
+    return rows
+
+
+def test_eval_case_typeddict_mirrors_the_case_schema_field_table():
+    """Contract：`EvalCase` 的字段必须与 case_schema.md 的字段表逐项一致。
+
+    两者漂开过一次——文档补了 level / capability / expected_failure_mode，
+    TypedDict 停在前 8 个字段，靠文件末尾一段说明"暂不同步"来掩盖。说明会过期，
+    测试不会。
+    """
+    from agent.types import EvalCase
+
+    documented = [name for name, _ in _schema_field_table()]
+    assert documented, "未能从 case_schema.md 解析出字段表"
+    assert list(EvalCase.__annotations__) == documented
+
+
+def test_fields_documented_as_mandatory_are_required_in_the_typeddict():
+    """Contract：文档标「必填=是」的字段，在 TypedDict 里不能是 NotRequired。"""
+    from agent.types import EvalCase
+
+    mandatory = {name for name, required in _schema_field_table() if required == "是"}
+    assert mandatory, "字段表里没有任何必填字段，解析多半出错了"
+    assert mandatory <= set(EvalCase.__required_keys__)

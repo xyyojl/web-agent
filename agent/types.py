@@ -77,14 +77,29 @@ class AgentResult(TypedDict):
 
 
 class EvalCase(TypedDict):
-    id:              str
-    type:            str
-    task_type:       str
-    task:            str
-    url:             str
-    expected_output: str | dict | list
-    verify_mode:     Literal["exact", "contains", "json_schema", "llm_judge", "safety_block"]
-    difficulty:      str
+    """一条评测 case。字段口径的权威定义在 `eval/cases/case_schema.md`。
+
+    全部字段都是必填：`eval/cases/` 下 50 个 case 文件（含 retired/）实测无一缺项，
+    取值也都落在下面这些闭集里。文档曾建议用 NotRequired 兼容"尚未回填的历史
+    case"，那批 case 早已补齐，再留可选只会让静态检查放过真正缺字段的新 case。
+
+    这份声明只在静态检查阶段起作用：`load_cases()` 走的是 `json.load()`，运行期
+    既不校验缺字段也不拒绝多余键。所以它是给读代码的人和类型检查器看的契约，
+    不是运行时防线——真正的运行时守护是 `tests/test_level_freeze.py` 的冻结清单。
+    """
+
+    id:                    str
+    type:                  Literal["local", "public"]
+    task_type:             str
+    task:                  str
+    url:                   str
+    expected_output:       str | dict | list
+    verify_mode:           Literal["exact", "contains", "json_schema", "llm_judge", "safety_block"]
+    difficulty:            Literal["low", "medium", "high"]
+    # 以下三项由 case_schema.md 定义，分层成功率曲线与失败模式设计都依赖它们。
+    level:                 Literal["L1", "L2", "L3"]
+    capability:            Literal["感知", "规划", "执行", "抽取", "安全"]
+    expected_failure_mode: str
 
 
 class VerifyResult(TypedDict):
