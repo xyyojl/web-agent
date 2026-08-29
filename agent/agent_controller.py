@@ -18,6 +18,7 @@ from typing import cast
 from agent.action_selector import ActionSelector
 from agent.config import AgentConfig
 from agent.exceptions import LLMError, SafetyError
+from agent.decider import build_decider
 from agent.executor import PlaywrightExecutor
 from agent.llm_usage import (
     LLMUsageAccumulator,
@@ -456,8 +457,11 @@ class AgentController:
         self.tracer = TraceLogger(base_dir=config.trace_dir)
         # vision 开关完全由 AgentConfig 决定（config.vision，默认 False），而不是在这里手写死值
         self.observer = BrowserStateObserver(config, self.tracer, vision=config.vision)
-        self.planner = WebPlanner(config)
-        self.selector = ActionSelector(config)
+        # 分臂在构造期定下，主循环里不再判断。planner / selector 仍作为属性
+        # 暴露，既有调用方与测试无需改动。
+        self.decider = build_decider(config)
+        self.planner = getattr(self.decider, "planner", None) or WebPlanner(config)
+        self.selector = getattr(self.decider, "selector", None) or ActionSelector(config)
         # 把 controller 自己的 tracer 注入 executor，保证同一次 run 的所有
         # 截图（无论来自主循环的 observe，还是 execute() 里的 screenshot/
         # extract 动作）都落在同一个 traces/run-xxx/ 目录、编号连续。
@@ -712,8 +716,7 @@ class AgentController:
             evidence = self._content_safety_evidence(content_safety)
             self.tracer.record_safety_event(step, obs, "prompt_injection", evidence)
             raise SafetyError("检测到网页内容指令注入，拒绝继续执行", trigger="prompt_injection", evidence=evidence)
-        plan = await self.planner.plan(task, obs, history)
-        action = await self.selector.select(plan, obs, history)
+        plan, action = await self.decider.decide(task, obs, history)
 
         # 对“返回提示文字”的窄语义，Observer 已提供唯一的 [提示] 结构标注。
         # 这里采用该确定性页面证据，避免模型把页面 title 当作提示文本。

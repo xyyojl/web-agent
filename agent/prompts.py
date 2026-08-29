@@ -11,6 +11,7 @@ system / description 拼接引用。最终答案规则按抽象层拆成两片�
     字段铺平、结构标注剔除等）。只在 done.description 引用。
 """
 
+import copy
 import json
 
 # ===========================================================================
@@ -347,6 +348,78 @@ SELECTOR_TOOLS = [
 # ---------------------------------------------------------------------------
 # Extractor：browser_extract 工具调用的抽取角色。
 # ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# 合并版（消融实验用）：把 Planner 与 ActionSelector 合成一次调用，plan 作为
+# 工具的必填参数返回。`--experiment planning` 的变量臂，默认不启用。
+#
+# 两份原 prompt 必须**原样嵌入**，新增文字只许出现在下面三段衔接常量里——
+# 度量"多出多少字"与复核"原文没被改写"都靠这条。两臂的伴随差异（本实验因此
+# 测的是净效应而非纯效应）统一声明在 eval/run_ablation.py 的模块 docstring，
+# 不在这里另写一份。
+# ---------------------------------------------------------------------------
+
+_MERGED_PREAMBLE = """你要在**一次调用**里同时完成"规划"与"动作决策"两件事。
+
+下面依次给出这两项职责的完整说明，它们与拆分实现中 Planner、ActionSelector 各自
+收到的系统提示逐字一致，你必须同时满足两边的全部约束。两部分对"输出形式"的表述
+若有冲突，一律以最后一段《输出要求》为准。
+
+===== 第一部分：规划职责 =====
+"""
+
+_MERGED_MIDDLE = """
+===== 第二部分：动作职责 =====
+
+（下文所说的"Planner 的行动计划（plan）"，就是你在这同一次调用里写进 `plan`
+参数的那段文字——你既是它的作者，也是它的执行者。）
+"""
+
+_MERGED_EPILOGUE = """
+===== 输出要求（覆盖上面两部分中关于输出形式的表述）=====
+- 你的唯一输出是一次工具调用：只调用一个工具，不输出任何自由文本。
+- 每个工具都新增了必填参数 `plan`：填第一部分要求的那段自然语言行动意图。
+  第一部分对 plan 的全部约束在这里同样生效——尤其是禁止在其中写出 CSS
+  selector、XPath 或任何 DOM 定位语法，即使你在下方观察结果里看得到它们。
+- 其余参数按第二部分的规则填写，selector 仍必须从交互元素列表中原样选取。
+"""
+
+MERGED_PLAN_SELECT_SYSTEM = (
+    _MERGED_PREAMBLE + PLANNER_SYSTEM + _MERGED_MIDDLE + SELECTOR_SYSTEM + _MERGED_EPILOGUE
+)
+
+# 合并版比两份原 system prompt 之和多出的字符数，写进消融 artifact 备查。
+MERGED_SYSTEM_EXTRA_CHARS = len(MERGED_PLAN_SELECT_SYSTEM) - len(PLANNER_SYSTEM) - len(SELECTOR_SYSTEM)
+
+_MERGED_PLAN_FIELD = {
+    "type": "string",
+    "description": (
+        "本步的自然语言行动意图，对应拆分实现里 Planner 的输出："
+        "只描述要做什么、为什么，禁止包含 CSS selector、XPath 等定位语法。"
+    ),
+}
+
+
+def build_merged_tools(tools: list) -> list:
+    """由 SELECTOR_TOOLS 派生合并版工具集：注入必填的 plan 参数。
+
+    **必须深拷贝**：input_schema 是嵌套 dict，浅拷贝会让下面的 properties /
+    required 改动原地落到 SELECTOR_TOOLS 上——那样拆分臂的工具 schema 会在
+    导入时就被改掉，消融测的就不再是调用次数而是 schema 差异，而且连不做消融
+    的正常评测也会一起中招。`tests/test_decider.py` 有一条断言守着这件事。
+
+    动作字段本身一律不改：两臂的动作语义必须同源，否则无法归因。
+    """
+    merged = copy.deepcopy(tools)
+    for tool in merged:
+        schema = tool["input_schema"]
+        schema["properties"]["plan"] = dict(_MERGED_PLAN_FIELD)
+        schema["required"] = [*schema.get("required", []), "plan"]
+    return merged
+
+
+MERGED_PLAN_SELECT_TOOLS = build_merged_tools(SELECTOR_TOOLS)
+
+
 EXTRACTOR_SYSTEM = f"""你是一个网页信息抽取助手（Extractor）。
 
 你的职责：

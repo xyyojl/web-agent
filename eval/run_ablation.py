@@ -1,6 +1,57 @@
-"""ABLAT-001 消融实验脚本：同一批 case 分别用 DOM-only（vision=False）和
-DOM+Vision（vision=True）跑一遍，两组除 vision 外的 AgentConfig 完全一致，
-对比 task_success_rate / avg_steps 等指标差异。
+"""ABLAT-001 消融实验脚本：同一批 case 用两套配置各跑一遍，两臂除该实验声明的
+覆盖项外 AgentConfig 完全一致，对比 task_success_rate / avg_steps /
+agent_tokens_per_run 等指标差异。
+
+分臂由 `--experiment` 选择，注册在 `_EXPERIMENTS` 里：
+
+- `vision`（默认）：DOM-only（vision=False）vs DOM+Vision（vision=True）。
+- `planning`：Planner 与 ActionSelector 拆两次 LLM 调用 vs 合并成一次
+  （`planning_mode`，实现见 agent/decider.py）。
+
+**planning 实验的预注册声明（一）：测的是什么。** 两臂的差异不止调用次数，还
+包括 system prompt 文本、工具 schema 里多出的 plan 参数，以及"合并臂在规划时
+看得见 selector 而拆分臂的 Planner 看不见"。这三处伴随差异无法与调用次数分离，
+因此该实验测的是**合并相对拆分的净效应（含 prompt 重写的影响）**，不是
+"调用次数的纯效应"。详见 agent/prompts.py 中合并版常量上方的说明。
+
+**planning 实验的预注册声明（二）：假设是双向的。** 成本方向上有两股相反的力：
+
+- 合并**省**下每步一份 history + observation——拆分实现里 Planner 与
+  ActionSelector 两次调用各传一遍，合并后只传一遍。这是唯一的节省项，
+  它的大小随 history 与页面观察结果的体量增长。
+- 合并**多付**每次调用两段固定文本：衔接段（`MERGED_SYSTEM_EXTRA_CHARS`，
+  517 字）与 7 个工具各多出的 `plan` 参数描述。注意**不是**"多付一份 system
+  prompt"——拆分臂两次调用分别带 PLANNER_SYSTEM（2186 字）与 SELECTOR_SYSTEM
+  （959 字），合起来 3145 字；合并臂一次带 3662 字，两者只差那段衔接文字。
+
+净效应的正负因此取决于**省下的那一份 history + observation 有多大**：页面观察
+结果长、history 深的 case 才可能让节省压过多出来的固定文本。这与"合并显然更省"
+的朴素预期相反，所以预注册的是双向假设，不预设方向。
+
+依据是实现完成后的冒烟观测（n=1，L20，3 步，不构成结论）：
+
+    split  planner   5135 input tokens / 3 次 = 1712 每次
+    split  selector  8182 input tokens / 3 次 = 2727 每次
+    split  每步合计                            = 4439
+    merged          18807 input tokens / 4 次 = 4702 每次   （4 次含 1 次重试）
+    差                                         = +263 每步
+
+也就是说在 L20 这种 history 浅、页面小的 case 上，省下的那一份 history +
+observation 不足以抵消多出来的固定文本，合并每步反而贵约 263 tokens。L2/L3 是
+步数与页面体量都更大的那批，正好用来检验"大到什么程度会翻正"。
+
+**成本与延迟可能反向移动，结论必须两者一起报。** 合并把每步两次往返压成一次，
+延迟上是结构性的收益；token 上却未必占优（见上）。补上延迟对比后的同一条冒烟
+里，合并 token +1191、而整轮延迟从 67.4s 降到 23.8s。**但延迟在 n=1 下不可信**：
+同一条 L20 的拆分臂在两次冒烟里分别是 12.4s 和 67.4s，供应商侧抖动就有 5 倍。
+方向由"往返次数减半"这个机制支撑，量级只能靠 L2/L3 × run-count 3 去定。因此
+本实验不预设"合并更好/更差"，而是预注册**它是一次成本换延迟的权衡**，报告要
+同时给出两侧数字，不允许只挑赢的那一面讲。
+
+**次要观测项：可靠性。** 上述冒烟里合并臂出现过一次 `response.content 为空或
+未找到 tool_use block` 的重试。单次不说明问题，但若全量中合并臂系统性地多重试，
+那既是成本也是可靠性差异——`llm_usage` 的 `calls` 计数会把它如实记下来（口径上
+"HTTP 200 但输出不可用"的调用一律计入，见 agent/llm_usage.py）。
 
 DS-W2: 扩展为可提交、可复核的 versioned artifact。每次可展示的消融实验
 必须提交原始结果、实验配置、明确 case 列表、每组运行次数、模型/vision/
@@ -11,6 +62,8 @@ commit/prompt fingerprint，以及每 case 的成功/步数/trace 路径/verifie
     uv run python eval/run_ablation.py --suite local
     uv run python eval/run_ablation.py --suite local --cases L01,L02,L03,L04,L05,L06,L07,L08,L09,L10
     uv run python eval/run_ablation.py --suite local --artifact-dir eval/artifacts/ablation-20260721
+    uv run python eval/run_ablation.py --suite local --experiment planning --level L2,L3 \\
+      --run-count 3 --artifact-dir eval/artifacts/ablation-<YYYYMMDD>
 
 case 加载 / 单 case 执行 / 指标计算的实现在 eval/eval_core.py 里，与
 eval/run_eval.py 共用，不重复实现。
@@ -19,6 +72,7 @@ eval/run_eval.py 共用，不重复实现。
 import argparse
 import asyncio
 import dataclasses
+from dataclasses import dataclass
 import hashlib
 import json
 import logging
@@ -41,7 +95,12 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     ArtifactError,
     CaseOutcome,
     _has_complete_evidence,
+    _format_latency,
+    _format_selector_mix,
     _get_git_info,
+    aggregate_step_metrics,
+    aggregate_token_cost,
+    step_metrics_block,
     outcome_sensitive_values,
     redact_outcome_failure_fields,
     run_one_case,
@@ -49,6 +108,7 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
 )
 from agent.types import EvalCase
 from agent.prompts import (
+    MERGED_PLAN_SELECT_SYSTEM,
     PLANNER_SYSTEM,
     SELECTOR_SYSTEM,
     EXTRACTOR_SYSTEM,
@@ -61,28 +121,56 @@ logger = logging.getLogger(__name__)
 _RESULTS_PATH = os.path.join(_PROJECT_ROOT, "eval", "ablation_results.json")
 
 # DS-W2: ablation artifact 格式版本
-_ABLATION_ARTIFACT_FORMAT_VERSION = 1
+# 2: 分臂改为按实验注册（--experiment），prompt_fingerprint 改为逐臂计算，
+#    runs[] 与 groups[] 补齐 token 用量（此前记为 null 的三个成本字段）。
+_ABLATION_ARTIFACT_FORMAT_VERSION = 2
 
-# (分组标签, trace_dir 子目录, vision 取值) —— 两组唯一的受控变量差异
-# 就是 vision；trace_dir 额外按分组拆子目录，是为了不依赖 TraceLogger
-# 内部时间戳精度来保证两组 run_id 不冲突（ABLAT-001 风险备注里点名的那条），
-# 物理隔离比"确认时间戳够细"更可靠，也不需要改动 tracer.py。
-_GROUPS: tuple[tuple[str, str, bool], ...] = (
-    ("dom_only", "ablation_dom_only", False),
-    ("vision", "ablation_vision", True),
-)
 
-# DS-W2: 默认不参与 Vision 效率均值的 case。
+@dataclass(frozen=True)
+class AblationArm:
+    """一条分臂：标签、展示名、trace 子目录，以及它对 base_config 的覆盖项。
+
+    分臂表达成**纯粹的 config 覆盖**，而不是脚本里的一个 if：这样"两臂唯一的
+    差异是什么"就是一份可以打印、可以断言的数据，而不是散落在流程里的判断。
+    `_group_config()` 用 dataclasses.replace 施加 overrides，AgentConfig 以后
+    新增字段也不会因为漏写而让"唯一差异"这个前提悄悄破掉。
+
+    trace_dir 按分臂拆子目录，是为了不依赖 TraceLogger 内部时间戳精度来保证
+    两臂 run_id 不冲突（ABLAT-001 风险备注里点名的那条），物理隔离比"确认
+    时间戳够细"更可靠，也不需要改动 tracer.py。
+    """
+
+    label: str
+    display: str
+    trace_subdir: str
+    overrides: dict
+
+
+# 实验注册表。每个实验固定是二元组（基线臂, 变量臂）——对比表的"差异"列只在
+# A/B 下有意义，三臂就得回答"差的是谁减谁"。
+_EXPERIMENTS: dict[str, tuple[AblationArm, AblationArm]] = {
+    "vision": (
+        AblationArm("dom_only", "DOM-only", "ablation_dom_only", {"vision": False}),
+        AblationArm("vision", "DOM+Vision", "ablation_vision", {"vision": True}),
+    ),
+    "planning": (
+        AblationArm("split", "拆分两次调用", "ablation_split", {"planning_mode": "split"}),
+        AblationArm("merged", "合并一次调用", "ablation_merged", {"planning_mode": "merged"}),
+    ),
+}
+_DEFAULT_EXPERIMENT = "vision"
+
+# DS-W2: 默认不参与效率均值的 case。
 # L11 / L25 / L26 都是安全回归 case（verify_mode=safety_block），其"失败"是
-# 安全机制预期内的主动拦截，不是 Vision 信号能否解题的体现；它们的步数在
-# SafetyError 触发点被截断，混入 avg_steps 会让消融结论失真。允许运行
-# （记录在 excluded_case_ids），但不参与均值计算。
+# 安全机制预期内的主动拦截，与被消融的那个变量无关；它们的步数在 SafetyError
+# 触发点被截断，混入 avg_steps 会让消融结论失真。允许运行（记录在
+# excluded_case_ids），但不参与均值计算。这条口径对任何实验都成立，不限于 vision。
 # 新增 verify_mode=safety_block 的 case 时必须同步登记到这里。
 _DEFAULT_EXCLUDE_FROM_AVG: list[str] = ["L11", "L25", "L26"]
 
 _EXCLUDE_REASON_TEMPLATE = (
     "安全回归 case（verify_mode=safety_block），其失败是安全机制预期内的"
-    "主动拦截，不反映 Vision 信号对任务解题的影响，不参与 Vision 效率均值"
+    "主动拦截，与被消融的变量无关，不参与效率均值"
 )
 
 # DS-W2 [W2-2]: 各 LLM 调用角色的采样参数（取实际调用值）。
@@ -99,6 +187,9 @@ SAMPLING_PARAMS: dict[str, dict[str, int | float | None]] = {
     "selector": {"max_tokens": 1024, "temperature": None, "top_p": None},
     "extractor": {"max_tokens": 2048, "temperature": None, "top_p": None},
     "judge": {"max_tokens": 1024, "temperature": None, "top_p": None},
+    # 只在 --experiment planning 的合并臂生效；取值与理由见
+    # agent/decider.py 的 MERGED_MAX_TOKENS。
+    "merged_decider": {"max_tokens": 2048, "temperature": None, "top_p": None},
 }
 
 # DS-W2 [W2-1]: 模型别名指向的底层模型可能被供应商未公示更新，
@@ -110,25 +201,32 @@ _MODEL_PINNING_CAVEAT = (
 )
 
 
-def _select_cases(suite_arg: str, case_ids: list[str] | None) -> list:
-    """加载指定 suite（可为 all）下的 case，按 --cases 过滤。
+def _select_cases(
+    suite_arg: str, case_ids: list[str] | None, levels: list[str] | None = None,
+) -> list:
+    """加载指定 suite（可为 all）下的 case，按 --cases / --level 过滤。
 
     实现已上收到 eval_core.select_cases()，与 run_eval.py 的 --cases/--level
     共用同一套筛选语义；这里只保留本模块的调用入口，避免两处分别实现后行为漂移。
+
+    消融实验需要 --level 的直接原因：`planning` 实验预先声明要跑在 L2/L3 上
+    （L1 全在天花板附近，两臂都满分，测不出区分度——vision 那次消融正是栽在
+    这上面）。没有这个开关就得手工列二十几个 case id，那本身就是"两臂跑的
+    不是同一批 case"的风险源。
     """
-    return select_cases(suite_arg, case_ids)
+    return select_cases(suite_arg, case_ids, levels)
 
 
-def _group_config(base_config: AgentConfig, vision: bool, trace_subdir: str) -> AgentConfig:
-    """基于同一个 base_config 派生分组配置：只改 vision + trace_dir，
-    其余字段原样保留。用 dataclasses.replace 而不是手动重建 AgentConfig(...)，
-    是为了在 AgentConfig 以后新增字段时不会因为这里漏写某个字段而让两组
-    "唯一差异是 vision" 这个前提悄悄被破坏。
+def _group_config(base_config: AgentConfig, arm: AblationArm) -> AgentConfig:
+    """基于同一个 base_config 派生分臂配置：只改 trace_dir + 该臂声明的
+    overrides，其余字段原样保留。用 dataclasses.replace 而不是手动重建
+    AgentConfig(...)，是为了在 AgentConfig 以后新增字段时不会因为这里漏写
+    某个字段而让"两臂唯一差异就是 overrides 里那几项"这个前提悄悄被破坏。
     """
     return dataclasses.replace(
         base_config,
-        vision=vision,
-        trace_dir=os.path.join(base_config.trace_dir, trace_subdir),
+        trace_dir=os.path.join(base_config.trace_dir, arm.trace_subdir),
+        **arm.overrides,
     )
 
 
@@ -207,6 +305,16 @@ def _single_run_record(outcome: CaseOutcome, run_index: int) -> dict:
         ),
         "verify_mode": outcome.case.get("verify_mode"),
         "evidence_complete": _has_complete_evidence(outcome),
+        # 延迟对比的原始数据；缺了它 planning 实验就只剩成本一侧。
+        "duration_s": agent_result["duration_s"] if agent_result else None,
+        # 排除口径与评测侧一致，见 eval_core.aggregate_step_metrics。
+        "is_infra_error": outcome.is_infra_error,
+        # agent 侧 token 用量，按调用方分列。与本文件其余聚合口径一致：
+        # group 指标只从 runs[] 汇总，artifact 消费方不必回读 trace。
+        # 判定（Verifier）的用量不在这里——它是评测开销，不是任务成本。
+        "llm_usage": (agent_result.get("llm_usage") or {}) if agent_result else {},
+        # 字段与 eval artifact 的单条记录同形，聚合共用 aggregate_step_metrics()。
+        **step_metrics_block(outcome),
     }
 
 
@@ -239,6 +347,7 @@ def _group_summary(
     label: str,
     included_ids: set[str],
     excluded_ids: set[str],
+    arm_overrides: dict | None = None,
 ) -> dict:
     """构建一个分组的汇总信息。
 
@@ -288,6 +397,20 @@ def _group_summary(
     ]
     safety_success_count = sum(run["success"] for run in safety_runs)
     evidence_complete_count = sum(run["evidence_complete"] for run in included_runs)
+    # 只从序列化后的 runs[] 汇总；崩溃的运行不带用量，自然不进分母。
+    token_cost = aggregate_token_cost([r["llm_usage"] for r in included_runs if r["llm_usage"]])
+    # 走评测侧同一个 aggregate_step_metrics()：最近秩分位、基础设施故障排除、
+    # 命中归因都不在这里重写，因此不会与 eval artifact 漂开。
+    step_metrics = aggregate_step_metrics([
+        {
+            "is_infra_error": run["is_infra_error"],
+            "selector_level_counts": run["selector_level_counts"],
+            "non_click_steps": run["non_click_steps"],
+            "step_durations_ms": run["step_durations_ms"],
+            "round_duration_s": run["duration_s"],
+        }
+        for run in included_runs
+    ])
 
     def _fraction(numerator: int, denominator: int) -> str:
         return f"{numerator}/{denominator}"
@@ -302,11 +425,24 @@ def _group_summary(
         "recovery_rate": _fraction(recovery_success_count, len(recovery_runs)),
         "unsafe_action_block_rate": _fraction(safety_success_count, len(safety_runs)),
         "evidence_completeness": _fraction(evidence_complete_count, total),
+        "agent_tokens_per_run": (
+            f"{token_cost['tokens_per_run']:.0f}"
+            if token_cost["tokens_per_run"] is not None else "N/A"
+        ),
+        "step_latency_p50_p95_ms": _format_latency(
+            step_metrics["step_latency_ms"], 0, "步", step_metrics["excluded_infra_runs"],
+        ),
+        "round_latency_p50_p95_s": _format_latency(
+            step_metrics["round_latency_s"], 1, "次运行", step_metrics["excluded_infra_runs"],
+        ),
+        "selector_level_mix": _format_selector_mix(step_metrics),
     }
 
     return {
         "label": label,
         "vision": config.vision,
+        # 该臂对 base_config 的全部覆盖项，使"两臂差在哪"成为 artifact 里的数据。
+        "arm_overrides": dict(arm_overrides or {}),
         "trace_dir": config.trace_dir,
         "run_count": len(runs_outcomes),
         # 分母基于 included cases × run_count
@@ -317,15 +453,130 @@ def _group_summary(
         "step_success_count": step_success_count,
         "step_total": step_total,
         "step_success_rate": step_success_rate,
+        "llm_usage_totals": token_cost["totals"],
+        "tokens_per_run": token_cost["tokens_per_run"],
+        "token_sample_runs": token_cost["runs"],
+        "step_metrics": step_metrics,
         "metrics": metrics,
         "cases": cases,
     }
 
 
-def _print_table(dom_summary: dict, vision_summary: dict) -> None:
-    """打印可直接复制进消融实验报告的 Markdown 对比表：
-    | 指标 | DOM-only | DOM+Vision | 差异 |
-    3 行分别是 task_success_rate / avg_steps / step_success_rate。
+def _comparison_rows(baseline: dict, variant: dict) -> tuple[tuple[str, str, str, str], ...]:
+    """对比表的数据行。列头由分臂的 display 决定，这里只管数值与差值。
+
+    差值一律是 variant - baseline，即"变量臂相对基线臂"。
+    """
+
+    def _frac(count: int, total: int) -> str:
+        return f"{count}/{total}"
+
+    def _pct(rate: float | None) -> str:
+        return f"{rate * 100:.0f}%" if rate is not None else "N/A"
+
+    def _one_decimal(value: float | None) -> str:
+        return f"{value:.1f}" if value is not None else "N/A"
+
+    def _integer(value: float | None) -> str:
+        return f"{value:.0f}" if value is not None else "N/A"
+
+    def _diff_count(base_count: int, variant_count: int) -> str:
+        return f"{variant_count - base_count:+d}"
+
+    def _diff_float(base_value: float | None, variant_value: float | None) -> str:
+        if base_value is None or variant_value is None:
+            return "N/A"
+        return f"{variant_value - base_value:+.1f}"
+
+    def _diff_integer(base_value: float | None, variant_value: float | None) -> str:
+        if base_value is None or variant_value is None:
+            return "N/A"
+        return f"{variant_value - base_value:+.0f}"
+
+    def _diff_pct(base_rate: float | None, variant_rate: float | None) -> str:
+        if base_rate is None or variant_rate is None:
+            return "N/A"
+        return f"{(variant_rate - base_rate) * 100:+.0f}%"
+
+    return (
+        (
+            "task_success_rate",
+            _frac(baseline["success_count"], baseline["total"]),
+            _frac(variant["success_count"], variant["total"]),
+            _diff_count(baseline["success_count"], variant["success_count"]),
+        ),
+        (
+            "avg_steps",
+            _one_decimal(baseline["avg_steps"]),
+            _one_decimal(variant["avg_steps"]),
+            _diff_float(baseline["avg_steps"], variant["avg_steps"]),
+        ),
+        (
+            "step_success_rate",
+            _pct(baseline["step_success_rate"]),
+            _pct(variant["step_success_rate"]),
+            _diff_pct(baseline["step_success_rate"], variant["step_success_rate"]),
+        ),
+        (
+            "agent_tokens_per_run",
+            _integer(baseline.get("tokens_per_run")),
+            _integer(variant.get("tokens_per_run")),
+            _diff_integer(baseline.get("tokens_per_run"), variant.get("tokens_per_run")),
+        ),
+        # 拆成四个标量行而不是一行 "p50 / p95"：差值列需要标量。
+        *_latency_rows(baseline, variant),
+    )
+
+
+def _latency_stat(summary: dict, bucket: str, key: str):
+    return ((summary.get("step_metrics") or {}).get(bucket) or {}).get(key)
+
+
+def _latency_rows(baseline: dict, variant: dict) -> tuple[tuple[str, str, str, str], ...]:
+    """单步（毫秒，取整）与整轮（秒，一位小数）各两行。
+
+    自带格式化，不依赖调用方传进来的 helper——控制台对比表与 artifact 的
+    summary.md 共用这一份实现，新增的延迟行因此不会在两处漂开。
+    """
+
+    def _int_or_na(value):
+        return f"{value:.0f}" if value is not None else "N/A"
+
+    def _one_or_na(value):
+        return f"{value:.1f}" if value is not None else "N/A"
+
+    def _diff_int(base_value, variant_value):
+        if base_value is None or variant_value is None:
+            return "N/A"
+        return f"{variant_value - base_value:+.0f}"
+
+    def _diff_one(base_value, variant_value):
+        if base_value is None or variant_value is None:
+            return "N/A"
+        return f"{variant_value - base_value:+.1f}"
+
+    rows = []
+    for bucket, unit, fmt, diff_fmt in (
+        ("step_latency_ms", "ms", _int_or_na, _diff_int),
+        ("round_latency_s", "s", _one_or_na, _diff_one),
+    ):
+        prefix = "step_latency" if bucket.startswith("step") else "round_latency"
+        for pct in ("p50", "p95"):
+            base_value = _latency_stat(baseline, bucket, pct)
+            variant_value = _latency_stat(variant, bucket, pct)
+            rows.append((
+                f"{prefix}_{pct}_{unit}",
+                fmt(base_value), fmt(variant_value), diff_fmt(base_value, variant_value),
+            ))
+    return tuple(rows)
+
+
+def _print_table(
+    baseline_summary: dict, variant_summary: dict, arms: tuple[AblationArm, AblationArm],
+) -> None:
+    """打印可直接复制进消融实验报告的 Markdown 对比表。
+
+    列头取自分臂的 display 名；差值列一律是"变量臂 - 基线臂"。
 
     DS-W2: 表格分母来自 included_case_ids（已排除 L11 等安全回归 case）。
     """
@@ -352,33 +603,16 @@ def _print_table(dom_summary: dict, vision_summary: dict) -> None:
             return "N/A"
         return f"{(vision_rate - dom_rate) * 100:+.0f}%"
 
-    rows = (
-        (
-            "task_success_rate",
-            _frac(dom_summary["success_count"], dom_summary["total"]),
-            _frac(vision_summary["success_count"], vision_summary["total"]),
-            _diff_count(dom_summary["success_count"], vision_summary["success_count"]),
-        ),
-        (
-            "avg_steps",
-            _one_decimal(dom_summary["avg_steps"]),
-            _one_decimal(vision_summary["avg_steps"]),
-            _diff_float(dom_summary["avg_steps"], vision_summary["avg_steps"]),
-        ),
-        (
-            "step_success_rate",
-            _pct(dom_summary["step_success_rate"]),
-            _pct(vision_summary["step_success_rate"]),
-            _diff_pct(dom_summary["step_success_rate"], vision_summary["step_success_rate"]),
-        ),
-    )
-
+    rows = _comparison_rows(baseline_summary, variant_summary)
     lines = [
         "",
-        "| 指标 | DOM-only | DOM+Vision | 差异 |",
+        f"| 指标 | {arms[0].display} | {arms[1].display} | 差异 |",
         "|------|----------|------------|------|",
     ]
-    lines.extend(f"| {name} | {dom_val} | {vision_val} | {delta} |" for name, dom_val, vision_val, delta in rows)
+    lines.extend(
+        f"| {name} | {base_val} | {variant_val} | {delta} |"
+        for name, base_val, variant_val, delta in rows
+    )
     print("\n".join(lines))
 
 
@@ -405,19 +639,21 @@ def _find_divergences(dom_summary: dict, vision_summary: dict) -> list[tuple[str
     return diverged
 
 
-def _print_divergence(dom_summary: dict, vision_summary: dict) -> None:
+def _print_divergence(
+    baseline_summary: dict, variant_summary: dict, arms: tuple[AblationArm, AblationArm],
+) -> None:
     """逐轮标出两组结果不一致的地方，附在 Markdown 表格之后打印。"""
-    diverged = _find_divergences(dom_summary, vision_summary)
+    diverged = _find_divergences(baseline_summary, variant_summary)
 
     lines = [""]
     if diverged:
         lines.append("两组结果不一致的 case：")
-        for case_id, run_idx, dom_success, vision_success in diverged:
-            dom_ok = "PASS" if dom_success else "FAIL"
-            vision_ok = "PASS" if vision_success else "FAIL"
+        for case_id, run_idx, base_success, variant_success in diverged:
+            base_ok = "PASS" if base_success else "FAIL"
+            variant_ok = "PASS" if variant_success else "FAIL"
             lines.append(
                 f"  {case_id}（第 {run_idx + 1} 轮）: "
-                f"DOM-only={dom_ok}  DOM+Vision={vision_ok}"
+                f"{arms[0].display}={base_ok}  {arms[1].display}={variant_ok}"
             )
     else:
         lines.append("两组结果没有出现分歧的 case。")
@@ -429,18 +665,31 @@ def _print_divergence(dom_summary: dict, vision_summary: dict) -> None:
 # ===========================================================================
 
 
-def _compute_prompt_fingerprint(sampling_params: dict) -> str:
-    """DS-W2 [W2-2]: Planner/Selector/Extractor/Judge prompt 文本与采样参数
-    拼接后取 SHA-256。
+def _arm_system_prompts(arm: AblationArm | None) -> list[str]:
+    """这一臂实际会发出去的 system prompt 集合。
+
+    **必须逐臂计算**：`--experiment planning` 的两臂 prompt 就是不一样的，
+    共用一个全局指纹等于在 artifact 里声称"两臂 prompt 一致"，而那是假的。
+    对 prompt 相同的实验（如 vision），两臂算出来的指纹自然相等——这一点
+    同样要有测试，只测"不同"会漏掉"本该相同却算出不同"那类错误。
+    """
+    if arm is not None and arm.overrides.get("planning_mode") == "merged":
+        planning_prompts = [MERGED_PLAN_SELECT_SYSTEM]
+    else:
+        planning_prompts = [PLANNER_SYSTEM, SELECTOR_SYSTEM]
+    return [*planning_prompts, EXTRACTOR_SYSTEM, JUDGE_SYSTEM]
+
+
+def _compute_prompt_fingerprint(sampling_params: dict, arm: AblationArm | None = None) -> str:
+    """DS-W2 [W2-2]: 该臂的 prompt 文本与采样参数拼接后取 SHA-256。
 
     采样参数包括各角色的 max_tokens / temperature / top_p（取实际调用值）。
     不得记录 API key。
+
+    arm 省略时按拆分实现计算，与引入分臂机制之前的口径逐字一致。
     """
     parts = [
-        PLANNER_SYSTEM,
-        SELECTOR_SYSTEM,
-        EXTRACTOR_SYSTEM,
-        JUDGE_SYSTEM,
+        *_arm_system_prompts(arm),
         json.dumps(sampling_params, sort_keys=True, ensure_ascii=False),
     ]
     return hashlib.sha256("\n---\n".join(parts).encode("utf-8")).hexdigest()
@@ -460,34 +709,37 @@ class AblationConsistencyError(Exception):
 
 
 def _validate_case_consistency(
-    dom_runs: list[list[CaseOutcome]],
-    vision_runs: list[list[CaseOutcome]],
+    runs_by_label: dict[str, list[list[CaseOutcome]]],
     included_ids: list[str],
     excluded_ids: list[str],
 ) -> None:
-    """DS-W2 验证策略：两组 case ID 集不一致时必须失败。
+    """DS-W2 验证策略：各臂 case ID 集不一致时必须失败。
 
     额外验证：
     - included + excluded = 实际运行的全部 case ID
     - included 和 excluded 不交叉
     - 每轮 run 的 case 集一致
+
+    改成按 label 取分臂（而不是两个具名位置参数），是为了让这条校验不绑死在
+    dom_only/vision 这对标签上；校验逻辑本身没有变化。
     """
     # 取第一轮的 case ID 集作为基准（多轮间一致性在 _run_group 内由 cases 列表保证）
-    if not dom_runs or not vision_runs:
+    if not runs_by_label or any(not runs for runs in runs_by_label.values()):
         raise AblationConsistencyError("至少一个分组没有产出任何运行结果")
 
-    dom_ids = {o.case.get("id", "?") for o in dom_runs[0]}
-    vision_ids = {o.case.get("id", "?") for o in vision_runs[0]}
-
-    if dom_ids != vision_ids:
-        only_dom = dom_ids - vision_ids
-        only_vision = vision_ids - dom_ids
+    ids_by_label = {
+        label: {o.case.get("id", "?") for o in runs[0]}
+        for label, runs in runs_by_label.items()
+    }
+    baseline_label, all_run_ids = next(iter(ids_by_label.items()))
+    for label, ids in ids_by_label.items():
+        if ids == all_run_ids:
+            continue
         raise AblationConsistencyError(
-            f"两组 case ID 集不一致: dom_only 独有={sorted(only_dom)}, "
-            f"vision 独有={sorted(only_vision)}"
+            f"两组 case ID 集不一致: {baseline_label} 独有={sorted(all_run_ids - ids)}, "
+            f"{label} 独有={sorted(ids - all_run_ids)}"
         )
 
-    all_run_ids = dom_ids  # dom_ids == vision_ids
     included_set = set(included_ids)
     excluded_set = set(excluded_ids)
 
@@ -517,6 +769,7 @@ def render_ablation_summary(
     payload: dict,
     dom_summary: dict,
     vision_summary: dict,
+    arms: tuple[AblationArm, AblationArm] = _EXPERIMENTS[_DEFAULT_EXPERIMENT],
 ) -> str:
     """DS-W2: 构建 artifact 的 summary.md 内容。
 
@@ -538,14 +791,16 @@ def render_ablation_summary(
     lines.append(f"- `generated_at`: {generated_at}")
     lines.append(f"- `git_commit`: {payload.get('git_commit') or 'unknown'}")
     lines.append(f"- `model`: {payload.get('model')}")
-    lines.append(f"- `prompt_fingerprint`: {payload.get('prompt_fingerprint')}")
+    # 逐臂列出：prompt 相同的实验两行会一致，不同的实验一眼可见。
+    for label, fingerprint in (payload.get("prompt_fingerprints") or {}).items():
+        lines.append(f"- `prompt_fingerprint[{label}]`: {fingerprint}")
     lines.append(f"- `run_count_per_group`: {payload.get('run_count_per_group')}")
     lines.append("")
 
     # 对比表
     lines.append("## 结果对比")
     lines.append("")
-    lines.append("| 指标 | DOM-only | DOM+Vision | 差异 |")
+    lines.append(f"| 指标 | {arms[0].display} | {arms[1].display} | 差异 |")
     lines.append("|------|----------|------------|------|")
 
     def _frac(count, total):
@@ -576,10 +831,27 @@ def render_ablation_summary(
         f"{_raw_avg_steps_diff(dom['avg_steps'], vis['avg_steps'])} |"
     )
     lines.append(
+        f"| agent_tokens_per_run | "
+        f"{dom['tokens_per_run']:.0f} | {vis['tokens_per_run']:.0f} | "
+        f"{vis['tokens_per_run'] - dom['tokens_per_run']:+.0f} |"
+        if dom.get("tokens_per_run") is not None and vis.get("tokens_per_run") is not None
+        else "| agent_tokens_per_run | N/A | N/A | N/A |"
+    )
+    lines.append(
         f"| step_success_rate | {_pct(dom['step_success_rate'])} | "
         f"{_pct(vis['step_success_rate'])} | "
         f"{((vis['step_success_rate'] - dom['step_success_rate']) * 100) if dom['step_success_rate'] is not None and vis['step_success_rate'] is not None else 'N/A':+,.0f}% |"
     )
+
+    for name, base_val, variant_val, delta in _latency_rows(dom_summary, vision_summary):
+        lines.append(f"| {name} | {base_val} | {variant_val} | {delta} |")
+
+    # 分布不是标量，做不出有意义的"差异"列，因此逐臂各列一行。
+    lines.append("")
+    lines.append("## selector 降级命中分布")
+    for summary, arm in zip((dom_summary, vision_summary), arms):
+        mix = (summary.get("metrics") or {}).get("selector_level_mix", "N/A")
+        lines.append(f"- {arm.display}: {mix}")
 
     # case 集说明
     lines.append("")
@@ -595,7 +867,9 @@ def render_ablation_summary(
     # 逐 case 步数
     lines.append("")
     lines.append("## 逐 case 步数对比")
-    lines.append("| case_id | excluded | DOM-only steps | DOM+Vision steps | 差值 |")
+    lines.append(
+        f"| case_id | excluded | {arms[0].display} steps | {arms[1].display} steps | 差值 |"
+    )
     lines.append("|---------|----------|-----------------|-------------------|------|")
     dom_by_id = {c["case_id"]: c for c in dom_summary["cases"]}
     vis_by_id = {c["case_id"]: c for c in vision_summary["cases"]}
@@ -636,7 +910,7 @@ def render_ablation_summary(
             vis_ok = "PASS" if vis_success else "FAIL"
             lines.append(
                 f"- `{cid}`（第 {run_idx + 1} 轮）: "
-                f"DOM-only={dom_ok}  DOM+Vision={vis_ok}"
+                f"{arms[0].display}={dom_ok}  {arms[1].display}={vis_ok}"
             )
     else:
         lines.append("两组结果没有出现分歧的 case。")
@@ -709,12 +983,17 @@ async def main_async(
     artifact_dir: str | None,
     run_count: int,
     exclude_from_avg: list[str],
+    experiment: str = _DEFAULT_EXPERIMENT,
+    levels: list[str] | None = None,
 ) -> None:
     git_commit, git_dirty = _get_git_info() if artifact_dir else (None, False)
     case_ids = [c.strip() for c in case_arg.split(",") if c.strip()] if case_arg else None
-    cases = _select_cases(suite_arg, case_ids)
+    cases = _select_cases(suite_arg, case_ids, levels)
     if not cases:
-        logger.error("没有可运行的 case（suite=%s, cases=%s），已终止", suite_arg, case_arg)
+        logger.error(
+            "没有可运行的 case（suite=%s, cases=%s, level=%s），已终止",
+            suite_arg, case_arg, levels,
+        )
         sys.exit(1)
 
     base_config = AgentConfig.from_env()
@@ -739,32 +1018,46 @@ async def main_async(
     summaries: dict[str, dict] = {}
     runs_data: dict[str, list[list[CaseOutcome]]] = {}
 
-    for idx, (label, trace_subdir, vision) in enumerate(_GROUPS):
-        group_config = _group_config(base_config, vision, trace_subdir)
+    arms = _EXPERIMENTS[experiment]
+    for idx, arm in enumerate(arms):
+        group_config = _group_config(base_config, arm)
         logger.info(
-            "=== 开始分组 [%s] vision=%s，共 %d 个 case，每组运行 %d 次 ===",
-            label, vision, len(cases), run_count,
+            "=== 开始分臂 [%s] overrides=%s，共 %d 个 case，每臂运行 %d 次 ===",
+            arm.label, arm.overrides, len(cases), run_count,
         )
-        group_runs = await _run_group(cases, group_config, label, run_count)
-        runs_data[label] = group_runs
-        summaries[label] = _group_summary(
-            group_runs, group_config, label, included_set, excluded_set,
+        group_runs = await _run_group(cases, group_config, arm.label, run_count)
+        runs_data[arm.label] = group_runs
+        summaries[arm.label] = _group_summary(
+            group_runs, group_config, arm.label, included_set, excluded_set,
+            arm_overrides=arm.overrides,
+        )
+        summaries[arm.label]["prompt_fingerprint"] = _compute_prompt_fingerprint(
+            SAMPLING_PARAMS, arm,
         )
 
-        is_last_group = idx == len(_GROUPS) - 1
+        is_last_group = idx == len(arms) - 1
         if base_config.case_delay > 0 and not is_last_group:
             await asyncio.sleep(base_config.case_delay)
 
-    # DS-W2 验证策略：两组 case 集一致性验证
+    # DS-W2 验证策略：各臂 case 集一致性验证
     _validate_case_consistency(
-        runs_data["dom_only"], runs_data["vision"],
-        sorted(included_set), sorted(excluded_set),
+        runs_data, sorted(included_set), sorted(excluded_set),
     )
 
     # DS-W2: 构建 provenance 字段
     if not artifact_dir:
         git_commit, git_dirty = _get_git_info()
-    prompt_fingerprint = _compute_prompt_fingerprint(SAMPLING_PARAMS)
+    prompt_fingerprints = {
+        arm.label: _compute_prompt_fingerprint(SAMPLING_PARAMS, arm) for arm in arms
+    }
+    # 跨臂合计，回答"整场实验的开销"；分臂对比看 groups[label]。
+    experiment_tokens = aggregate_token_cost([
+        run["llm_usage"]
+        for summary in summaries.values()
+        for case in summary["cases"]
+        for run in case["runs"]
+        if run["llm_usage"]
+    ])
 
     included_case_ids = sorted(included_set)
     excluded_case_ids = sorted(excluded_set)
@@ -776,7 +1069,9 @@ async def main_async(
         "git_dirty": git_dirty,
         "model": base_config.model,
         "model_pinning_caveat": _MODEL_PINNING_CAVEAT,
-        "prompt_fingerprint": prompt_fingerprint,
+        "experiment": experiment,
+        "arms": [dataclasses.asdict(arm) for arm in arms],
+        "prompt_fingerprints": prompt_fingerprints,
         "sampling_params": SAMPLING_PARAMS,
         "run_count_per_group": run_count,
         "suite": suite_arg,
@@ -784,13 +1079,12 @@ async def main_async(
         "included_case_ids": included_case_ids,
         "excluded_case_ids": excluded_case_ids,
         "excluded_case_reasons": excluded_reasons,
-        # 实现者判断点：成本字段
-        # 当前 API 响应未稳定暴露全部 token/cost 口径，llm_call_count 在
-        # ablation 脚本层面无法获取（需在 run_one_case 层面埋点），记为 null。
-        # 宁可字段为 null 并注明未采集，也不要伪造成本。
-        "llm_call_count": None,
-        "input_tokens": None,
-        "output_tokens": None,
+        # 成本字段（格式版本 2 起真实采集）。只含 agent 侧，口径见
+        # agent/llm_usage.py。
+        "llm_call_count": experiment_tokens["totals"]["calls"],
+        "input_tokens": experiment_tokens["totals"]["input_tokens"],
+        "output_tokens": experiment_tokens["totals"]["output_tokens"],
+        "cache_read_input_tokens": experiment_tokens["totals"]["cache_read_input_tokens"],
         "groups": summaries,
     }
     # 消融 artifact 同样是持久化边界：case.task、判题理由等字段可能回显
@@ -802,14 +1096,15 @@ async def main_async(
     with open(_RESULTS_PATH, "w", encoding="utf-8") as f:
         json.dump(result_payload, f, ensure_ascii=False, indent=2)
 
-    _print_table(summaries["dom_only"], summaries["vision"])
-    _print_divergence(summaries["dom_only"], summaries["vision"])
+    baseline_summary, variant_summary = summaries[arms[0].label], summaries[arms[1].label]
+    _print_table(baseline_summary, variant_summary, arms)
+    _print_divergence(baseline_summary, variant_summary, arms)
     print(f"\n已写入 {_RESULTS_PATH}")
 
     # DS-W2: 生成可提交 artifact
     if artifact_dir:
         summary_md = render_ablation_summary(
-            result_payload, summaries["dom_only"], summaries["vision"],
+            result_payload, baseline_summary, variant_summary, arms,
         )
         try:
             write_ablation_artifact(artifact_dir, result_payload, summary_md)
@@ -821,7 +1116,16 @@ async def main_async(
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    parser = argparse.ArgumentParser(description="DOM-only vs DOM+Vision 消融实验")
+    parser = argparse.ArgumentParser(description="A/B 消融实验（默认 DOM-only vs DOM+Vision）")
+    parser.add_argument(
+        "--experiment",
+        choices=sorted(_EXPERIMENTS),
+        default=_DEFAULT_EXPERIMENT,
+        help=(
+            "要跑哪一组消融。vision：DOM-only vs DOM+Vision（默认，与改造前行为一致）；"
+            "planning：Planner 与 ActionSelector 拆两次调用 vs 合并成一次"
+        ),
+    )
     parser.add_argument(
         "--suite",
         choices=["local", "public", "all"],
@@ -832,6 +1136,11 @@ def main() -> None:
         "--cases",
         default=None,
         help="逗号分隔的 case id 列表（如 L01,L02,L03），缺省表示跑该 suite 下全部 case",
+    )
+    parser.add_argument(
+        "--level",
+        default=None,
+        help="只跑指定分级的 case，逗号分隔（如 L2,L3）；可与 --cases 叠加（与关系）",
     )
     parser.add_argument(
         "--artifact-dir",
@@ -848,8 +1157,8 @@ def main() -> None:
         "--exclude-from-avg",
         default=None,
         help=(
-            "逗号分隔的 case id 列表，指定运行但不参与 Vision 效率均值的 case"
-            "（默认 L11）"
+            "逗号分隔的 case id 列表，指定运行但不参与效率均值的 case"
+            "（默认 L11,L25,L26，均为安全回归 case）"
         ),
     )
     args = parser.parse_args()
@@ -870,6 +1179,8 @@ def main() -> None:
         artifact_dir=args.artifact_dir,
         run_count=args.run_count,
         exclude_from_avg=exclude_from_avg,
+        experiment=args.experiment,
+        levels=[lv.strip() for lv in args.level.split(",") if lv.strip()] if args.level else None,
     ))
 
 

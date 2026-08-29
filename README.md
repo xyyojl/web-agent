@@ -287,7 +287,9 @@ uv run python eval/run_ablation.py --suite local \
 
 - `--artifact-dir`：指定后生成可提交的消融实验 artifact（`ablation_results.json` + `summary.md`），包含原始结果、实验配置（模型 / `prompt_fingerprint` / `sampling_params` / `git_commit`）、明确 case 列表（`included_case_ids` / `excluded_case_ids`）和每 case 的 `runs[]` 数组。不传则仅写本地忽略的 `eval/ablation_results.json`。
 - `--run-count <n>`：每组每个 case 运行 n 次（默认 1），>1 时每个 case 存 `runs[]` 数组，报告中展示的均值/成功率等聚合指标可从 `runs[]` 原始数据重新计算得出。
-- `--exclude-from-avg <case-ids>`：指定运行但不参与 Vision 效率均值的 case（默认 `L11`，安全回归 case，其失败是安全机制预期内的主动拦截，不反映 Vision 对任务解题的影响）。
+- `--experiment <name>`：跑哪一组消融。`vision`（默认）比较 DOM-only 与 DOM+Vision；`planning` 比较「Planner 与 ActionSelector 拆两次 LLM 调用」与「合并成一次」。分臂注册在 `eval/run_ablation.py` 的 `_EXPERIMENTS` 里，每组固定两臂。
+- `--level <levels>`：只跑指定分级，逗号分隔（如 `L2,L3`），可与 `--cases` 叠加。`planning` 实验预先声明跑在 L2/L3 上——L1 两臂都贴天花板，测不出区分度。
+- `--exclude-from-avg <case-ids>`：指定运行但不参与效率均值的 case（默认 `L11,L25,L26`，均为安全回归 case，其失败是安全机制预期内的主动拦截，与被消融的变量无关）。
 
 > ⚠️ **一致性验证**：脚本在生成 artifact 前会验证两组 case 集一致性以及 `included` / `excluded` 与实际运行 case 的匹配，不一致则失败、禁止输出差异结论。
 >

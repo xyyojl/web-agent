@@ -18,6 +18,11 @@ class AgentConfig:
     rate_limit_delay:   int   = 60
     case_delay:         float = 0.0
     vision:             bool  = False
+    # 每步用几次 LLM 调用完成"规划 + 决策"："split"（默认）或 "merged"。
+    # 取值校验在 agent.decider.build_decider() 里做。
+    # 用 str 而不是 Literal：from_env() 逐字段调用 `field.type` 做转换，
+    # 而 Literal[...] 不可调用，会在解析环境变量时抛 TypeError。
+    planning_mode:      str   = "split"
     # 页面状态指纹可忽略的无关动态区域；默认空，保持保守语义。
     noise_selectors:     tuple[str, ...] = ()
 

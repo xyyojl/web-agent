@@ -139,8 +139,8 @@ async def test_artifact_generation_with_mock(tmp_path):
     assert payload["git_commit"] == "start-sha"
     assert payload["git_dirty"] is False
 
-    # 验证 artifact_format_version
-    assert payload["artifact_format_version"] == 1
+    # 验证 artifact_format_version（2：分臂注册 + 逐臂指纹 + 真实 token 成本）
+    assert payload["artifact_format_version"] == 2
 
     # 验证 included_case_ids 恰为 local suite 中除 L11 以外的全部 case
     included = payload["included_case_ids"]
@@ -154,8 +154,9 @@ async def test_artifact_generation_with_mock(tmp_path):
     # 验证 excluded_case_reasons
     assert "L11" in payload["excluded_case_reasons"]
 
-    # 验证 prompt_fingerprint 是 64 字符的 SHA-256
-    assert len(payload["prompt_fingerprint"]) == 64
+    # 验证逐臂 prompt_fingerprint 都是 64 字符的 SHA-256
+    assert set(payload["prompt_fingerprints"]) == {"dom_only", "vision"}
+    assert all(len(fp) == 64 for fp in payload["prompt_fingerprints"].values())
 
     # 验证 sampling_params 明文记录
     assert "planner" in payload["sampling_params"]
@@ -358,6 +359,13 @@ def test_group_metrics_are_recomputable_from_per_run_step_counts():
         "avg_steps": "2.5",
         "recovery_rate": "1/2",
         "unsafe_action_block_rate": "0/0",
+        # 这两条 outcome 是手工构造的：agent_result 里没有 llm_usage、
+        # step_records 也没有 duration_ms / action，因此成本与延迟都是 N/A
+        # 而不是 0——"没采集到"和"花了 0"必须区分。
+        "agent_tokens_per_run": "N/A",
+        "step_latency_p50_p95_ms": "N/A",
+        "round_latency_p50_p95_s": "1.0 / 1.0（n=2 次运行）",
+        "selector_level_mix": "N/A（0 次点击 / 共 5 步）",
         "evidence_completeness": "0/2",
     }
 
@@ -531,7 +539,7 @@ async def test_no_artifact_dir_writes_results_only(tmp_path):
         payload = json.load(f)
     # 即使不生成 artifact，payload 仍包含 DS-W2 新增字段
     assert "artifact_format_version" in payload
-    assert "prompt_fingerprint" in payload
+    assert "prompt_fingerprints" in payload
     assert "included_case_ids" in payload
 
 
@@ -668,3 +676,266 @@ async def test_ablation_keeps_ordinary_task_summary_in_logs(caplog):
     assert "[dom_only] 开始运行 case L01" in caplog.text
     assert "[dom_only] case L01 完成: PASS（任务：test task for L01）" in caplog.text
     assert "[REDACTED:browser_type_input]" not in caplog.text
+
+
+# ---------- 分臂机制的泛化（--experiment）----------
+#
+# 这一节守两件事：新增的 planning 实验能跑，以及**既有的 vision 实验一个字节
+# 都没变**。后者是把这批改动排在全量评测跑批之前的前提。
+
+import dataclasses  # noqa: E402  （与本节测试就近放置，便于对照 _group_config 的实现）
+
+
+def _arms(experiment: str):
+    return run_ablation._EXPERIMENTS[experiment]
+
+
+def test_every_experiment_is_exactly_a_two_arm_pair():
+    """对比表的"差异"列只在 A/B 下有意义，三臂就得回答"差的是谁减谁"。
+
+    越界要在注册表这一层就暴露，而不是让表格渲染出一堆无意义的差值。
+    """
+    assert run_ablation._EXPERIMENTS
+    for experiment, arms in run_ablation._EXPERIMENTS.items():
+        assert len(arms) == 2, experiment
+        assert arms[0].label != arms[1].label
+
+
+def test_default_experiment_is_vision_with_unchanged_arms():
+    """回归护栏：默认实验与改造前的 _GROUPS 逐项一致。"""
+    assert run_ablation._DEFAULT_EXPERIMENT == "vision"
+    baseline, variant = _arms("vision")
+    assert (baseline.label, baseline.trace_subdir, baseline.overrides) == (
+        "dom_only", "ablation_dom_only", {"vision": False},
+    )
+    assert (variant.label, variant.trace_subdir, variant.overrides) == (
+        "vision", "ablation_vision", {"vision": True},
+    )
+
+
+def test_vision_arm_configs_match_the_pre_refactor_formula():
+    """改造前是 replace(base, vision=X, trace_dir=join(base.trace_dir, sub))。
+
+    泛化之后必须派生出**完全相同**的 AgentConfig，否则全量评测与消融之间
+    就多出一个说不清的变量。
+    """
+    base = AgentConfig(trace_dir="traces", max_steps=9)
+    for arm in _arms("vision"):
+        expected = dataclasses.replace(
+            base,
+            vision=arm.overrides["vision"],
+            trace_dir=os.path.join(base.trace_dir, arm.trace_subdir),
+        )
+        assert run_ablation._group_config(base, arm) == expected
+
+
+def test_arm_config_differs_from_base_only_by_trace_dir_and_declared_overrides():
+    """"两臂唯一的差异就是 overrides 里那几项"必须是可断言的事实。
+
+    改造前这条保证写在 _group_config 的注释里（"用 replace 以免 AgentConfig
+    新增字段时漏写"）；泛化之后它更强了——差异集合是数据，可以直接比对。
+    """
+    base = AgentConfig(trace_dir="traces")
+    for experiment, arms in run_ablation._EXPERIMENTS.items():
+        for arm in arms:
+            derived = run_ablation._group_config(base, arm)
+            changed = {
+                field.name
+                for field in dataclasses.fields(base)
+                if getattr(base, field.name) != getattr(derived, field.name)
+            }
+            assert changed <= {"trace_dir", *arm.overrides}, (experiment, arm.label)
+
+
+def test_planning_arms_map_to_the_two_decider_implementations():
+    from agent.decider import MergedDecider, SplitDecider, build_decider
+
+    base = AgentConfig()
+    baseline, variant = _arms("planning")
+    assert isinstance(build_decider(run_ablation._group_config(base, baseline)), SplitDecider)
+    assert isinstance(build_decider(run_ablation._group_config(base, variant)), MergedDecider)
+
+
+# ---------- 逐臂 prompt 指纹 ----------
+
+def test_planning_arms_have_different_prompt_fingerprints():
+    """两臂的 prompt 确实不同，artifact 必须如实反映，不能共用一个指纹。"""
+    baseline, variant = _arms("planning")
+    assert (
+        run_ablation._compute_prompt_fingerprint(run_ablation.SAMPLING_PARAMS, baseline)
+        != run_ablation._compute_prompt_fingerprint(run_ablation.SAMPLING_PARAMS, variant)
+    )
+
+
+def test_vision_arms_share_one_prompt_fingerprint():
+    """反方向同样要测：prompt 相同的实验，两臂指纹必须相等。
+
+    只测"不同"会漏掉"本该相同却算出不同"那一类错误——那会让读者以为
+    vision 实验也动过 prompt。
+    """
+    baseline, variant = _arms("vision")
+    assert (
+        run_ablation._compute_prompt_fingerprint(run_ablation.SAMPLING_PARAMS, baseline)
+        == run_ablation._compute_prompt_fingerprint(run_ablation.SAMPLING_PARAMS, variant)
+    )
+
+
+def test_split_arm_fingerprint_matches_the_pre_refactor_computation():
+    """拆分臂的指纹口径与引入分臂之前逐字一致（省略 arm 即为拆分实现）。"""
+    baseline, _ = _arms("planning")
+    assert (
+        run_ablation._compute_prompt_fingerprint(run_ablation.SAMPLING_PARAMS, baseline)
+        == run_ablation._compute_prompt_fingerprint(run_ablation.SAMPLING_PARAMS)
+    )
+
+
+# ---------- 一致性校验（新签名下行为不变）----------
+
+def test_consistency_check_still_fails_on_mismatched_case_sets():
+    dom = [[_make_outcome("L01", True), _make_outcome("L02", True)]]
+    other = [[_make_outcome("L01", True), _make_outcome("L03", True)]]
+    with pytest.raises(run_ablation.AblationConsistencyError, match="case ID 集不一致"):
+        run_ablation._validate_case_consistency(
+            {"dom_only": dom, "vision": other}, ["L01", "L02"], [],
+        )
+
+
+def test_consistency_check_fails_when_an_arm_produced_nothing():
+    with pytest.raises(run_ablation.AblationConsistencyError, match="没有产出"):
+        run_ablation._validate_case_consistency(
+            {"dom_only": [[_make_outcome("L01", True)]], "vision": []}, ["L01"], [],
+        )
+
+
+# ---------- 对比表用所选实验的列头 ----------
+
+def _summary_stub(label: str, tokens_per_run: float | None = None) -> dict:
+    return {
+        "label": label, "success_count": 1, "total": 2, "avg_steps": 3.0,
+        "step_success_rate": 0.5, "tokens_per_run": tokens_per_run, "cases": [],
+    }
+
+
+def test_comparison_table_uses_the_selected_experiments_column_headers(capsys):
+    arms = _arms("planning")
+    run_ablation._print_table(
+        _summary_stub("split", 20000.0), _summary_stub("merged", 12000.0), arms,
+    )
+    out = capsys.readouterr().out
+    assert "| 指标 | 拆分两次调用 | 合并一次调用 | 差异 |" in out
+    # 差值一律是"变量臂 - 基线臂"
+    assert "| agent_tokens_per_run | 20000 | 12000 | -8000 |" in out
+
+
+def test_comparison_table_keeps_the_vision_headers_unchanged(capsys):
+    run_ablation._print_table(_summary_stub("dom_only"), _summary_stub("vision"), _arms("vision"))
+    assert "| 指标 | DOM-only | DOM+Vision | 差异 |" in capsys.readouterr().out
+
+
+# ---------- token 成本不再是 null ----------
+
+def test_group_summary_aggregates_token_cost_from_serialized_runs():
+    """成本同样只从 runs[] 汇总，消费方不必回读 trace。"""
+    outcome = _make_outcome("L01", True)
+    outcome.agent_result["llm_usage"] = {
+        "planner": {"calls": 1, "input_tokens": 500, "output_tokens": 40,
+                    "cache_read_input_tokens": 0},
+        "selector": {"calls": 1, "input_tokens": 620, "output_tokens": 25,
+                     "cache_read_input_tokens": 100},
+    }
+    group = run_ablation._group_summary(
+        [[outcome]], AgentConfig(), "dom_only", {"L01"}, set(), arm_overrides={"vision": False},
+    )
+    assert group["cases"][0]["runs"][0]["llm_usage"]["planner"]["input_tokens"] == 500
+    assert group["llm_usage_totals"]["input_tokens"] == 1120
+    assert group["llm_usage_totals"]["cache_read_input_tokens"] == 100
+    # tokens_per_run 只算 in + out，不含缓存读
+    assert group["tokens_per_run"] == pytest.approx(1185.0)
+    assert group["metrics"]["agent_tokens_per_run"] == "1185"
+    assert group["arm_overrides"] == {"vision": False}
+
+
+# ---------- 延迟与 selector 命中：与评测侧同口径 ----------
+
+def _timed_outcome(case_id: str, *, duration_s: float, step_ms: list[int],
+                   fail_reason: str | None = None):
+    outcome = _make_outcome(case_id, fail_reason is None)
+    outcome.agent_result["duration_s"] = duration_s
+    outcome.agent_result["fail_reason"] = fail_reason
+    outcome.agent_result["success"] = fail_reason is None
+    outcome.step_records = [
+        {"action": "click", "success": True, "selector_level": "role", "duration_ms": ms}
+        for ms in step_ms
+    ]
+    return outcome
+
+
+def test_run_records_carry_duration_and_step_level_data():
+    """消融的 runs[] 必须自带耗时与 selector 归因，否则延迟根本算不出来。"""
+    record = run_ablation._single_run_record(
+        _timed_outcome("L01", duration_s=12.5, step_ms=[100, 300]), 0,
+    )
+    assert record["duration_s"] == 12.5
+    assert record["step_durations_ms"] == [100, 300]
+    assert record["selector_level_counts"]["role"] == 2
+    assert record["is_infra_error"] is False
+
+
+def test_group_summary_reports_latency_percentiles_per_arm():
+    """分位走 eval_core.percentile（最近秩），与全量评测同一个函数。"""
+    group = run_ablation._group_summary(
+        [[_timed_outcome("L01", duration_s=8.0, step_ms=[100, 300])],
+         [_timed_outcome("L01", duration_s=20.0, step_ms=[200, 400])]],
+        AgentConfig(), "split", {"L01"}, set(), arm_overrides={"planning_mode": "split"},
+    )
+    step_latency = group["step_metrics"]["step_latency_ms"]
+    assert (step_latency["p50"], step_latency["p95"], step_latency["n"]) == (200, 400, 4)
+    assert group["metrics"]["step_latency_p50_p95_ms"] == "200 / 400（n=4 步）"
+    assert group["metrics"]["round_latency_p50_p95_s"] == "8.0 / 20.0（n=2 次运行）"
+    assert group["metrics"]["selector_level_mix"] == (
+        "css 0% · text 0% · role 100% · 未命中 0%（4 次点击 / 共 4 步）"
+    )
+
+
+def test_infra_error_runs_are_excluded_from_ablation_latency_too():
+    """排除口径与评测侧一致：外网超时量到的是网络，不是 agent。"""
+    group = run_ablation._group_summary(
+        [[_timed_outcome("L01", duration_s=8.0, step_ms=[100])],
+         [_timed_outcome("L01", duration_s=90.0, step_ms=[90000],
+                         fail_reason="open_failed: net::ERR_TIMED_OUT")]],
+        AgentConfig(), "split", {"L01"}, set(),
+    )
+    assert group["step_metrics"]["excluded_infra_runs"] == 1
+    assert group["metrics"]["round_latency_p50_p95_s"] == (
+        "8.0 / 8.0（n=1 次运行）（基础设施故障 1 次运行未计入）"
+    )
+
+
+def test_comparison_table_shows_the_four_latency_rows_with_diffs(capsys):
+    """"少一次往返"最该体现在延迟上——差值列必须算得出来。"""
+    def _stub(label, step_p50, step_p95, round_p50, round_p95):
+        summary = _summary_stub(label)
+        summary["step_metrics"] = {
+            "step_latency_ms": {"p50": step_p50, "p95": step_p95, "n": 4},
+            "round_latency_s": {"p50": round_p50, "p95": round_p95, "n": 2},
+        }
+        return summary
+
+    run_ablation._print_table(
+        _stub("split", 2000, 5000, 20.0, 40.0),
+        _stub("merged", 1500, 3000, 12.0, 25.0),
+        _arms("planning"),
+    )
+    out = capsys.readouterr().out
+    assert "| step_latency_p50_ms | 2000 | 1500 | -500 |" in out
+    assert "| step_latency_p95_ms | 5000 | 3000 | -2000 |" in out
+    assert "| round_latency_p50_s | 20.0 | 12.0 | -8.0 |" in out
+    assert "| round_latency_p95_s | 40.0 | 25.0 | -15.0 |" in out
+
+
+def test_latency_rows_are_na_when_an_arm_has_no_samples(capsys):
+    run_ablation._print_table(
+        _summary_stub("split"), _summary_stub("merged"), _arms("planning"),
+    )
+    out = capsys.readouterr().out
+    assert "| round_latency_p50_s | N/A | N/A | N/A |" in out
