@@ -19,6 +19,11 @@ from agent.action_selector import ActionSelector
 from agent.config import AgentConfig
 from agent.exceptions import LLMError, SafetyError
 from agent.executor import PlaywrightExecutor
+from agent.llm_usage import (
+    LLMUsageAccumulator,
+    activate as _activate_usage,
+    deactivate as _deactivate_usage,
+)
 from agent.observer import BrowserStateObserver, inspect_untrusted_content
 from agent.planner import WebPlanner
 from agent.prompts import format_untrusted_page_content, neutralize_boundary_tags
@@ -466,6 +471,9 @@ class AgentController:
         self._url: str = ""
         self._run_start_time: float = time.monotonic()
         self._report_content_safety: ContentSafetyAssessment | None = None
+        # 与 _task_id / _url 同理的安全兜底，避免 _finalize 在 run() 尚未执行时
+        # 因属性不存在而抛 AttributeError。
+        self._llm_usage: LLMUsageAccumulator = LLMUsageAccumulator()
 
     async def run(self, task: str, url: str, task_id: str | None = None) -> AgentResult:
         """执行一次完整任务，返回 AgentResult。
@@ -489,6 +497,9 @@ class AgentController:
         # duration_ms（从 reset_step_timer() 之后才开始计）刻意不同——
         # 后者是"主循环单步耗时"，前者是"这条 report 对应的总耗时"。
         self._run_start_time = time.monotonic()
+        # 整轮的 token 采集区间，在最外层 finally 里关闭。Verifier 由 Eval 层在
+        # run() 返回之后调用，天然落在区间外——判定开销不会混进任务成本。
+        self._llm_usage, usage_token = _activate_usage()
 
         history: list[dict] = []
         fail_count = 0
@@ -667,6 +678,7 @@ class AgentController:
             )
         finally:
             await self.executor.close()
+            _deactivate_usage(usage_token)
 
     async def _run_step(
         self,
@@ -975,6 +987,7 @@ class AgentController:
             fail_reason=fail_reason,
             trace_dir=self.tracer.run_dir,
             last_screenshot=self.tracer.last_screenshot_path,
+            llm_usage=self._llm_usage.snapshot(),
         )
         report_result = AgentResult(**result)
         if self._report_content_safety is not None:

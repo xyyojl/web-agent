@@ -309,6 +309,7 @@ uv run python eval/run_ablation.py --suite local \
 | `reason` | 动作选择理由 |
 | `success` / `page_changed` / `error_msg` | 执行结果 |
 | `duration_ms` | 本步耗时 |
+| `llm_usage` | 本步各调用方（planner / selector / extractor）的 token 用量；未开启采集时为 `null` |
 | `observation.title` | 页面标题 |
 | `observation.text_hash` | 可见文本 hash |
 | `observation.visible_text_summary` | 可见文本摘要 |

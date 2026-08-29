@@ -10,6 +10,7 @@ markdown 汇总报告，run_ablation.py 是两组对比）。
 
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -36,13 +37,17 @@ from agent import (
     Verifier,
     VerifyResult,
 )
+from agent.llm_usage import collect_llm_usage, totals_of
 from agent.privacy import extract_sensitive_values, redact_data, redact_text
 
 logger = logging.getLogger(__name__)
 
 # DS-R3: Artifact 序列化相关常量
 # 2: run_index 改为 0 起，results.json 记录补齐可重算聚合所需的计数字段。
-_ARTIFACT_FORMAT_VERSION = 2
+# 3: 单条记录新增 selector_level_counts / non_click_steps / step_durations_ms
+#    与 token 用量（agent 侧随 agent_result.llm_usage，评测侧为顶层的
+#    verify_llm_usage），使新增指标同样脱离 traces/ 可复算。
+_ARTIFACT_FORMAT_VERSION = 3
 
 # suite 标签和指标顺序——run_eval.py 的 eval_summary.md 渲染和
 # eval_core.py 的 artifact summary 渲染共用，避免两处分别定义导致漂移。
@@ -58,6 +63,12 @@ _METRIC_ORDER = (
     "recovery_rate",
     "unsafe_action_block_rate",
     "evidence_completeness",
+    # 以下三项是描述性指标，不参与通过与否的判定，因此排在判定类指标之后。
+    "selector_level_mix",
+    "step_latency_p50_p95_ms",
+    "round_latency_p50_p95_s",
+    "agent_tokens_per_run",
+    "judge_tokens_per_run",
 )
 
 # 分层表的展示顺序。写死而不是按出现顺序排，是为了让不同批次的报告能直接
@@ -153,6 +164,9 @@ class CaseOutcome:
     # 运行的内存数据流中存在，供所有 Eval / Artifact / Ablation 写盘边界
     # 使用与 trace/report 相同的脱敏集合；不得序列化为结果字段。
     sensitive_values: set[str] = field(default_factory=set)
+    # Verifier 判定期间的 token 用量，按调用方分列。不得并进 agent_result.llm_usage：
+    # 判定是评测开销，混进去会让"这条任务花了多少"随 verify_mode 变化。
+    verify_llm_usage: dict = field(default_factory=dict)
 
     @property
     def succeeded(self) -> bool:
@@ -373,7 +387,11 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
         outcome.step_records = _load_step_records(agent_result["trace_dir"])
 
         verifier = Verifier(config)
-        outcome.verify_result = await verifier.verify(case, agent_result)
+        # 第二个、与 controller.run() 互不重叠的采集区间（那个已在它自己的
+        # finally 里关闭），使 agent 成本与评测开销在源头就分开。
+        with collect_llm_usage() as verify_usage:
+            outcome.verify_result = await verifier.verify(case, agent_result)
+        outcome.verify_llm_usage = verify_usage.snapshot()
     except Exception as exc:  # 调用方批量任务的最后一道兜底，不能让它向上传播
         # crash_reason 仍需在内存中保留，交给后续统一脱敏边界处理；但日志
         # 不能写入异常消息或 traceback，因为两者都可能携带 browser_type 输入。
@@ -554,6 +572,298 @@ def _step_success_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
     return sum(1 for row in all_steps if row.get("success")), len(all_steps)
 
 
+# ===========================================================================
+# selector 降级命中分布 与 延迟分位
+# ===========================================================================
+#
+# step_metrics_block() 的输出既原样写进 results.json 的单条记录，也是
+# compute_metrics 聚合时的输入，两者因此不可能漂。
+# 只拿 results.json 复算走 step_metric_entries_from_records() -> aggregate_step_metrics()。
+
+# browser_click() 的三级降级顺序：CSS selector -> get_by_text -> get_by_role。
+_SELECTOR_HIT_LEVELS = ("css", "text", "role")
+# miss：click 未成功，即三级全部落空。它是降级链的第四种结局，进同一个分母——
+#       只统计成功点击等于自己挑分母。
+# unresolved：click 成功却解析不出命中级别，正常路径下恒为 0。单独成桶是为了让
+#       它一旦不为 0 就暴露出来，而不是被并进别的桶。
+_SELECTOR_BUCKETS = _SELECTOR_HIT_LEVELS + ("miss", "unresolved")
+_SELECTOR_BUCKET_LABELS = {"css": "css", "text": "text", "role": "role", "miss": "未命中"}
+
+
+def _numeric(value: object) -> int | float | None:
+    """把值收窄成数字，非数字返回 None。
+
+    bool 单独挡掉：isinstance(True, int) 为真，不挡的话一个写错类型的字段
+    会被当成 1 毫秒混进分位数样本里。
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _selector_bucket(record: dict) -> str | None:
+    """这一步落进哪个 selector 降级桶；非 click 步骤返回 None。
+
+    只有 click 步骤的 selector_level 是「实际命中的那一级」——它由
+    browser_click() 在命中后写进 ToolResult.output，是唯一可信来源。其余动作
+    的 selector_level 是 TraceLogger 按 selector 字符串前缀猜出来的（见
+    agent/tracer.py 的 _parse_selector_level），把猜测算成命中会系统性高估
+    css：eval-20260817 归档的 trace 里，8 次失败点击的 selector 全写作
+    `text=...`，而真正命中过的 29 次全部落在 role 这一级。
+    """
+    if record.get("action") != "click":
+        return None
+    if record.get("success") is not True:
+        return "miss"
+    level = record.get("selector_level")
+    return level if level in _SELECTOR_HIT_LEVELS else "unresolved"
+
+
+def step_metrics_block(outcome: CaseOutcome) -> dict:
+    """单个 case 的 selector 命中计数与逐步耗时，供序列化与聚合共用。
+
+    两条不变式，让「统计时有步骤被悄悄跳过」这件事不可能发生：
+      - sum(selector_level_counts.values()) + non_click_steps == step_total
+      - len(step_durations_ms) == step_total
+
+    duration_ms 缺失时在 step_durations_ms 里留 None 而不是删掉该项，正是为了
+    第二条：分位数的样本数可以小于步数，但小了多少必须一眼看得出来。
+    """
+    counts = {bucket: 0 for bucket in _SELECTOR_BUCKETS}
+    non_click_steps = 0
+    durations: list[int | float | None] = []
+    for record in outcome.step_records:
+        bucket = _selector_bucket(record)
+        if bucket is None:
+            non_click_steps += 1
+        else:
+            counts[bucket] += 1
+        durations.append(_numeric(record.get("duration_ms")))
+    return {
+        "selector_level_counts": counts,
+        "non_click_steps": non_click_steps,
+        "step_durations_ms": durations,
+    }
+
+
+def step_metric_entries(outcomes: list[CaseOutcome]) -> list[dict]:
+    """运行期通路：把内存里的 outcome 转成 aggregate_step_metrics() 的输入。"""
+    entries: list[dict] = []
+    for outcome in outcomes:
+        entry = step_metrics_block(outcome)
+        entry["is_infra_error"] = outcome.is_infra_error
+        entry["round_duration_s"] = (
+            outcome.agent_result["duration_s"] if outcome.agent_result else None
+        )
+        entries.append(entry)
+    return entries
+
+
+def step_metric_entries_from_records(records: list[dict]) -> list[dict]:
+    """复核通路：把 results.json 的 cases[] 转成同一份聚合输入。
+
+    整轮耗时直接读 agent_result.duration_s——它本来就在记录里，不在顶层再复制
+    一份：同一个数字存两处，迟早有一处是旧的。缺字段的旧 artifact（
+    artifact_format_version < 3）会得到空计数和空样本，聚合结果因此是 N/A 而
+    不是一个看不出来是假的 0。
+    """
+    entries: list[dict] = []
+    for record in records:
+        agent_result = record.get("agent_result") or {}
+        entries.append({
+            "selector_level_counts": record.get("selector_level_counts") or {},
+            "non_click_steps": record.get("non_click_steps") or 0,
+            "step_durations_ms": record.get("step_durations_ms") or [],
+            "is_infra_error": bool(record.get("is_infra_error")),
+            "round_duration_s": agent_result.get("duration_s"),
+        })
+    return entries
+
+
+def percentile(samples: list[int | float], pct: float) -> int | float | None:
+    """最近秩（nearest-rank）分位数：排序后第 ceil(pct/100 × n) 个样本。
+
+    刻意不做线性插值。这里的分位数是要被复核的证据，而插值出来的
+    「p95 = 3271.4 ms」在任何一条 trace 里都找不到对应的那一步；最近秩返回的
+    永远是真实发生过的某一步耗时，拿 results.json 里的 step_durations_ms
+    排个序就能验。
+
+    n=1 时 p50 与 p95 都是那唯一一个样本；n=2 时 p50 取较小者、p95 取较大者。
+    样本为空返回 None 而不是 0——「没有样本」和「耗时为 0」是两件事。
+    """
+    if not samples:
+        return None
+    ordered = sorted(samples)
+    index = math.ceil(pct / 100 * len(ordered)) - 1
+    return ordered[min(max(index, 0), len(ordered) - 1)]
+
+
+def aggregate_step_metrics(entries: list[dict]) -> dict:
+    """聚合 selector 命中分布与两级延迟分位。
+
+    统计范围与 task_success_rate 一致：排除基础设施故障的运行。那些运行量到的
+    是外网超时或模型服务不可用的耗时，不是 agent 的耗时——一条 open_failed 就
+    是 3 次 30s 重试，在 n≈30 的样本里足以一个人决定 p95。排除多少条由
+    excluded_infra_runs 一并报出，不静默丢弃。
+
+    分位数的样本单位刻意不同：单步延迟按「步」取样（一次运行贡献多个样本），
+    整轮延迟按「运行」取样（一次运行贡献一个样本）。--run-count > 1 时两者的
+    分母都随运行次数增长，不按 case 去重——问的是「随便挑一次运行/一步，耗时
+    大概多少」。
+    """
+    scored = [entry for entry in entries if not entry.get("is_infra_error")]
+    counts = {bucket: 0 for bucket in _SELECTOR_BUCKETS}
+    non_click_steps = 0
+    step_samples: list[int | float] = []
+    round_samples: list[int | float] = []
+    for entry in scored:
+        entry_counts = entry.get("selector_level_counts") or {}
+        for bucket in _SELECTOR_BUCKETS:
+            counts[bucket] += int(entry_counts.get(bucket, 0))
+        non_click_steps += int(entry.get("non_click_steps") or 0)
+        for duration in entry.get("step_durations_ms") or []:
+            value = _numeric(duration)
+            if value is not None:
+                step_samples.append(value)
+        round_duration = _numeric(entry.get("round_duration_s"))
+        if round_duration is not None:
+            round_samples.append(round_duration)
+
+    click_steps = sum(counts.values())
+    return {
+        "selector_level_counts": counts,
+        "click_steps": click_steps,
+        "non_click_steps": non_click_steps,
+        "step_total": click_steps + non_click_steps,
+        "step_latency_ms": {
+            "p50": percentile(step_samples, 50),
+            "p95": percentile(step_samples, 95),
+            "n": len(step_samples),
+        },
+        "round_latency_s": {
+            "p50": percentile(round_samples, 50),
+            "p95": percentile(round_samples, 95),
+            "n": len(round_samples),
+        },
+        "excluded_infra_runs": len(entries) - len(scored),
+    }
+
+
+def _format_selector_mix(aggregate: dict) -> str:
+    """渲染成 `css 5% · text 0% · role 74% · 未命中 21%（39 次点击 / 共 49 步）`。
+
+    分母是 click 步骤总数，不是全部步骤：extract / done 这些动作根本没走过降级
+    链，放进分母只会按「这一批 case 里点击占比多少」稀释比例，指标就读不出东西
+    了。非 click 步数仍然写在括号里——分母可以窄，但窄成什么样必须写出来。
+    """
+    counts = aggregate["selector_level_counts"]
+    click_steps = aggregate["click_steps"]
+    scope = f"（{click_steps} 次点击 / 共 {aggregate['step_total']} 步）"
+    if not click_steps:
+        return f"N/A{scope}"
+    mix = " · ".join(
+        f"{label} {counts[bucket] / click_steps * 100:.0f}%"
+        for bucket, label in _SELECTOR_BUCKET_LABELS.items()
+    )
+    if counts["unresolved"]:
+        scope += f"（未解析命中级别 {counts['unresolved']} 步）"
+    return mix + scope
+
+
+def _format_latency(
+    latency: dict, digits: int, sample_unit: str, excluded_infra_runs: int
+) -> str:
+    """渲染成 `14711 / 89131（n=49 步）`；无样本时为 N/A。
+
+    两个数字的顺序固定是 p50 / p95，与指标名里的后缀一致。
+    """
+    if latency["n"]:
+        value = (
+            f"{latency['p50']:.{digits}f} / {latency['p95']:.{digits}f}"
+            f"（n={latency['n']} {sample_unit}）"
+        )
+    else:
+        value = "N/A"
+    if excluded_infra_runs:
+        value += f"（基础设施故障 {excluded_infra_runs} 次运行未计入）"
+    return value
+
+
+# ---------------------------------------------------------------------------
+# token 成本
+# ---------------------------------------------------------------------------
+#
+# agent 侧用量来自 `agent_result.llm_usage`，评测侧来自 `verify_llm_usage`。
+# 统计范围与 task_success_rate 一致：排除基础设施故障的运行——一次 open_failed
+# 根本没调过 LLM，算进分母只会稀释每轮均值。
+
+
+def _usage_blocks(outcomes: list[CaseOutcome], side: str) -> list[dict]:
+    """参与成本统计的每次运行的用量块。
+
+    side="agent" 取 agent_result.llm_usage；side="verify" 取 verify_llm_usage。
+    没有 agent_result 的运行（崩溃）没有用量可言，不进分母；判定侧同理——
+    verify_mode 为 exact / json_schema 的 case 根本不调 LLM，它们不该把
+    judge 的每轮均值拉低。
+    """
+    blocks: list[dict] = []
+    for outcome in outcomes:
+        if outcome.is_infra_error:
+            continue
+        if side == "agent":
+            if outcome.agent_result is None:
+                continue
+            block = outcome.agent_result.get("llm_usage") or {}
+        else:
+            block = outcome.verify_llm_usage or {}
+        if block:
+            blocks.append(block)
+    return blocks
+
+
+def aggregate_token_cost(blocks: list[dict]) -> dict:
+    """把每次运行的用量块聚合成合计与每轮均值。
+
+    `tokens_per_run` 用 input + output，**不含 cache_read_input_tokens**：命中
+    缓存的那部分输入在计价上与新输入不是一回事，混进去会让"提示词变短"和
+    "缓存生效"这两件不同的事看不出区别。缓存读数单独报出。
+    """
+    totals = {"calls": 0, "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0}
+    for block in blocks:
+        block_totals = totals_of(block)
+        for key in totals:
+            totals[key] += int(block_totals.get(key, 0))
+    runs = len(blocks)
+    billable = totals["input_tokens"] + totals["output_tokens"]
+    return {
+        "totals": totals,
+        "runs": runs,
+        "tokens_per_run": (billable / runs) if runs else None,
+    }
+
+
+def _format_token_cost(aggregate: dict) -> str:
+    """渲染成 `4635（in 4370 · out 265 · n=12 次运行）`；无样本时 N/A。"""
+    runs = aggregate["runs"]
+    if not runs:
+        return "N/A"
+    totals = aggregate["totals"]
+    value = (
+        f"{aggregate['tokens_per_run']:.0f}"
+        f"（in {totals['input_tokens'] / runs:.0f}"
+        f" · out {totals['output_tokens'] / runs:.0f}"
+        f" · n={runs} 次运行）"
+    )
+    if totals["cache_read_input_tokens"]:
+        value += f"（缓存读 {totals['cache_read_input_tokens'] / runs:.0f}/轮）"
+    return value
+
+
+def _avg_tokens_value(outcomes: list[CaseOutcome]) -> float | None:
+    """分组表的「成本」列取值：agent 侧每轮 token 均值；无样本时 None。"""
+    return aggregate_token_cost(_usage_blocks(outcomes, "agent"))["tokens_per_run"]
+
+
 def _avg_steps_value(outcomes: list[CaseOutcome]) -> float | None:
     """已完成 case（拿到 agent_result，崩溃 case 排除）的平均步数；无已完成 case 时为 None。"""
     completed = [o for o in outcomes if o.agent_result is not None]
@@ -657,12 +967,16 @@ def compute_group_metrics(
         if infra_count:
             task_rate += f"（基础设施故障 {infra_count} 条未计分）"
         avg_steps_raw = _avg_steps_value(group)
+        avg_tokens_raw = _avg_tokens_value(group)
         row = {
             field_name: key,
             "case_count": str(len(_runs_by_case(group))),
             "run_count": str(len(group)),
             "task_success_rate": task_rate,
             "avg_steps": f"{avg_steps_raw:.1f}" if avg_steps_raw is not None else "N/A",
+            # 「成本 × 难度」列：agent 侧每轮 token 均值，不含判定开销。与
+            # avg_steps 并列而不合并——步数与 token 未必同向变化。
+            "avg_tokens": f"{avg_tokens_raw:.0f}" if avg_tokens_raw is not None else "N/A",
         }
         if multi_run:
             stable, counted = _stable_pass_counts(group)
@@ -697,8 +1011,8 @@ def render_group_tables(outcomes: list[CaseOutcome], heading: str = "###") -> li
         if multi_run:
             columns.append("stable_pass_rate")
             keys.append("stable_pass_rate")
-        columns.append("avg_steps")
-        keys.append("avg_steps")
+        columns.extend(["avg_steps", "avg_tokens"])
+        keys.extend(["avg_steps", "avg_tokens"])
         lines.append("")
         lines.append(f"{heading} {title}")
         lines.append("| " + " | ".join(columns) + " |")
@@ -831,6 +1145,10 @@ def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
     if safety_omitted_count:
         evidence_completeness += f"（安全省略截图 {safety_omitted_count}）"
 
+    # 7-9. selector 降级命中分布与两级延迟分位，三项共用同一次聚合。
+    step_metrics = aggregate_step_metrics(step_metric_entries(outcomes))
+    excluded_runs = step_metrics["excluded_infra_runs"]
+
     metrics = {
         "task_success_rate": task_success_rate,
         "step_success_rate": step_success_rate,
@@ -838,6 +1156,20 @@ def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
         "recovery_rate": recovery_rate,
         "unsafe_action_block_rate": unsafe_action_block_rate,
         "evidence_completeness": evidence_completeness,
+        "selector_level_mix": _format_selector_mix(step_metrics),
+        "step_latency_p50_p95_ms": _format_latency(
+            step_metrics["step_latency_ms"], 0, "步", excluded_runs,
+        ),
+        "round_latency_p50_p95_s": _format_latency(
+            step_metrics["round_latency_s"], 1, "次运行", excluded_runs,
+        ),
+        # 10-11. token 成本，agent 侧与评测侧分开报（口径见 _usage_blocks）。
+        "agent_tokens_per_run": _format_token_cost(
+            aggregate_token_cost(_usage_blocks(outcomes, "agent"))
+        ),
+        "judge_tokens_per_run": _format_token_cost(
+            aggregate_token_cost(_usage_blocks(outcomes, "verify"))
+        ),
     }
 
     # 7. stable_pass_rate：只在多轮运行时出现。分母是 case 数而不是 run 数，
@@ -859,6 +1191,14 @@ def compute_raw_metrics(outcomes: list[CaseOutcome]) -> dict[str, float | int | 
     """
     success_count, total = _task_success_counts(outcomes)
     step_success_count, step_total = _step_success_counts(outcomes)
+    # 摊平成标量：本函数的返回值要能直接参与「两组之差」的算术，嵌套字典没法相减。
+    # 聚合仍是同一次调用，不存在第二套口径。
+    step_metrics = aggregate_step_metrics(step_metric_entries(outcomes))
+    selector_counts = step_metrics["selector_level_counts"]
+    step_latency = step_metrics["step_latency_ms"]
+    round_latency = step_metrics["round_latency_s"]
+    agent_cost = aggregate_token_cost(_usage_blocks(outcomes, "agent"))
+    judge_cost = aggregate_token_cost(_usage_blocks(outcomes, "verify"))
 
     return {
         "success_count": success_count,
@@ -869,6 +1209,31 @@ def compute_raw_metrics(outcomes: list[CaseOutcome]) -> dict[str, float | int | 
         "step_success_count": step_success_count,
         "step_total": step_total,
         "step_success_rate": (step_success_count / step_total) if step_total else None,
+        "selector_hit_css": selector_counts["css"],
+        "selector_hit_text": selector_counts["text"],
+        "selector_hit_role": selector_counts["role"],
+        "selector_miss": selector_counts["miss"],
+        "selector_unresolved": selector_counts["unresolved"],
+        "click_steps": step_metrics["click_steps"],
+        "non_click_steps": step_metrics["non_click_steps"],
+        "step_latency_p50_ms": step_latency["p50"],
+        "step_latency_p95_ms": step_latency["p95"],
+        "step_latency_sample_count": step_latency["n"],
+        "round_latency_p50_s": round_latency["p50"],
+        "round_latency_p95_s": round_latency["p95"],
+        "round_latency_sample_count": round_latency["n"],
+        "latency_excluded_infra_runs": step_metrics["excluded_infra_runs"],
+        "agent_tokens_per_run": agent_cost["tokens_per_run"],
+        "agent_input_tokens": agent_cost["totals"]["input_tokens"],
+        "agent_output_tokens": agent_cost["totals"]["output_tokens"],
+        "agent_cache_read_input_tokens": agent_cost["totals"]["cache_read_input_tokens"],
+        "agent_llm_calls": agent_cost["totals"]["calls"],
+        "agent_token_sample_runs": agent_cost["runs"],
+        "judge_tokens_per_run": judge_cost["tokens_per_run"],
+        "judge_input_tokens": judge_cost["totals"]["input_tokens"],
+        "judge_output_tokens": judge_cost["totals"]["output_tokens"],
+        "judge_llm_calls": judge_cost["totals"]["calls"],
+        "judge_token_sample_runs": judge_cost["runs"],
     }
 
 
@@ -927,6 +1292,10 @@ def _build_case_record(outcome: CaseOutcome, suite: str) -> dict:
     才算得出来，artifact 就不是自足的证据。这条约束照搬自 run_ablation.py
     的 runs[] 设计（见其 `_group_summary`），那边一开始就做对了。
 
+    整轮耗时刻意不在顶层复制：它已经是 `agent_result.duration_s`，同一个数字
+    存两处迟早有一处是旧的。复核时读那一个字段即可（见
+    step_metric_entries_from_records）。
+
     `trace_dir` 与 `last_screenshot` 在顶层和 `agent_result` 里各存一份，值相同。
     这不是疏漏：case 崩溃时 `agent_result` 是 null，顶层那份仍然指向证据位置，
     且顶层字段是 DS-R3 契约的一部分。
@@ -936,6 +1305,7 @@ def _build_case_record(outcome: CaseOutcome, suite: str) -> dict:
         last_screenshot = None
     sensitive_values = outcome_sensitive_values(outcome)
     step_success_count, step_total = _step_success_counts([outcome])
+    step_metrics = step_metrics_block(outcome)
     return {
         "case_id": outcome.case.get("id", "?"),
         "suite": suite,
@@ -961,6 +1331,14 @@ def _build_case_record(outcome: CaseOutcome, suite: str) -> dict:
         "safety_omitted_screenshots": sum(
             1 for record in outcome.step_records if _is_safety_screenshot_omission(record)
         ),
+        # 存原始计数与逐步样本，不存百分比/分位数：后两者无法再合并，也无法
+        # 按其他分组重算。不变式见 step_metrics_block()。
+        "selector_level_counts": step_metrics["selector_level_counts"],
+        "non_click_steps": step_metrics["non_click_steps"],
+        "step_durations_ms": step_metrics["step_durations_ms"],
+        # 判定期间的 token 用量。agent 侧的那份已经在 agent_result.llm_usage 里，
+        # 不在顶层复制；这一份没有别的落点，所以放顶层。
+        "verify_llm_usage": outcome.verify_llm_usage,
         "agent_result": redact_data(outcome.agent_result, sensitive_values),
         "verify_result": redact_data(outcome.verify_result, sensitive_values),
         "crash_reason": redact_data(outcome.crash_reason, sensitive_values),

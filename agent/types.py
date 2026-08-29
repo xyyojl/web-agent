@@ -74,6 +74,9 @@ class AgentResult(TypedDict):
     fail_reason:     str | None
     trace_dir:       str
     last_screenshot: str | None
+    # 本轮 agent 侧的 token 用量，按调用方分列。不放合计（由 totals_of() 求和），
+    # 也不含 Verifier 的用量——那是评测开销，由 Eval 层单独采集。
+    llm_usage:       dict
 
 
 class EvalCase(TypedDict):

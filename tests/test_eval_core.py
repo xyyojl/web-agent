@@ -1,6 +1,7 @@
-"""eval/eval_core.py 单元测试：覆盖 6 项指标的计算口径（尤其是
-safety_block case 从 recovery_rate 分子分母中排除的过滤逻辑）、
-case 加载的容错行为，以及 CaseOutcome 的派生属性。
+"""eval/eval_core.py 单元测试：覆盖各项指标的计算口径（尤其是
+safety_block case 从 recovery_rate 分子分母中排除的过滤逻辑、selector 降级
+命中的归因规则与延迟分位的取样口径）、case 加载的容错行为，以及 CaseOutcome
+的派生属性。
 """
 
 import json
@@ -20,11 +21,18 @@ from eval.eval_core import (
     CaseOutcome,
     _avg_steps_value,
     _build_case_record,
+    _format_selector_mix,
     _has_complete_evidence,
     _infra_error_count,
     _recovery_counts,
     _step_success_counts,
     _task_success_counts,
+    aggregate_step_metrics,
+    aggregate_token_cost,
+    percentile,
+    step_metric_entries,
+    step_metric_entries_from_records,
+    step_metrics_block,
     build_provenance,
     build_results_json,
     compute_group_metrics,
@@ -73,14 +81,16 @@ def _agent_result(**overrides) -> AgentResult:
         "fail_reason": None,
         "trace_dir": "/tmp/run-x",
         "last_screenshot": None,
+        "llm_usage": {},
     }
     base.update(overrides)
     return base
 
 
 def _outcome(*, case=None, agent_result=None, verify_success=True, steps_records=None,
-             crash=None, run_index=0):
+             crash=None, run_index=0, verify_llm_usage=None):
     outcome = CaseOutcome(case=case or _case(), run_index=run_index)
+    outcome.verify_llm_usage = verify_llm_usage or {}
     outcome.crash_reason = crash
     if agent_result is not None:
         outcome.agent_result = agent_result
@@ -996,7 +1006,7 @@ def test_build_provenance_contains_all_required_fields():
     }
     assert required.issubset(provenance.keys())
     assert provenance["git_dirty"] is True
-    assert provenance["artifact_format_version"] == 2
+    assert provenance["artifact_format_version"] == 3
 
 
 def test_render_artifact_summary_includes_baselines_section():
@@ -1209,3 +1219,516 @@ def test_write_artifact_crash_reason_recorded(tmp_path):
     assert results["cases"][0]["crash_reason"] == "runner exploded"
     assert results["cases"][0]["succeeded"] is False
     assert results["cases"][0]["agent_result"] is None
+
+
+# ---------- selector 降级命中分布 / 延迟分位 ----------
+#
+# 这一节零 LLM 调用、零浏览器：全部用伪造的 step_records 驱动，覆盖的是
+# 「从 step_records 到 results.json 字段、再到 summary.md 那三行」这条统计
+# 通路本身。真实跑批只用来确认字段确实落盘，不用来验算口径。
+
+
+def _step(action="click", success=True, level="css", duration_ms=100):
+    """一条最小 trace 记录：只保留统计用得到的四个字段。"""
+    return {
+        "action": action,
+        "success": success,
+        "selector_level": level,
+        "duration_ms": duration_ms,
+    }
+
+
+def _steps_outcome(records, *, duration_s=1.0, fail_reason=None, run_index=0):
+    return _outcome(
+        agent_result=_agent_result(
+            steps=len(records), duration_s=duration_s,
+            success=fail_reason is None, fail_reason=fail_reason,
+        ),
+        verify_success=fail_reason is None,
+        steps_records=records,
+        run_index=run_index,
+    )
+
+
+def test_percentile_nearest_rank_returns_an_observed_sample():
+    """分位数必须落在真实样本上，不能是插值出来的、trace 里找不到的数。"""
+    samples = [10, 20, 30, 40]
+    assert percentile(samples, 50) == 20
+    assert percentile(samples, 95) == 40
+    assert all(percentile(samples, p) in samples for p in (50, 95))
+
+
+def test_percentile_single_sample_is_both_p50_and_p95():
+    assert percentile([7], 50) == 7
+    assert percentile([7], 95) == 7
+
+
+def test_percentile_two_samples_split_low_and_high():
+    """n=2：p50 取较小者、p95 取较大者——最近秩定义下这是唯一答案。"""
+    assert percentile([7, 9], 50) == 7
+    assert percentile([7, 9], 95) == 9
+
+
+def test_percentile_ignores_input_order():
+    assert percentile([40, 10, 30, 20], 50) == percentile([10, 20, 30, 40], 50)
+
+
+def test_percentile_empty_is_none_not_zero():
+    """「没有样本」和「耗时 0」必须能区分，否则空跑会读成一个极快的批次。"""
+    assert percentile([], 50) is None
+    assert percentile([], 95) is None
+
+
+def test_selector_mix_counts_all_three_levels():
+    outcome = _steps_outcome([
+        _step(level="css"), _step(level="css"),
+        _step(level="text"),
+        _step(level="role"),
+    ])
+    counts = step_metrics_block(outcome)["selector_level_counts"]
+    assert (counts["css"], counts["text"], counts["role"]) == (2, 1, 1)
+    assert (counts["miss"], counts["unresolved"]) == (0, 0)
+    assert compute_metrics([outcome])["selector_level_mix"] == (
+        "css 50% · text 25% · role 25% · 未命中 0%（4 次点击 / 共 4 步）"
+    )
+
+
+def test_selector_mix_with_only_one_level_present():
+    """只出现某一级时，其余两级仍然显示为 0%，而不是整项消失。"""
+    outcome = _steps_outcome([_step(level="role"), _step(level="role")])
+    assert compute_metrics([outcome])["selector_level_mix"] == (
+        "css 0% · text 0% · role 100% · 未命中 0%（2 次点击 / 共 2 步）"
+    )
+
+
+def test_failed_click_counts_as_miss_not_as_a_hit():
+    """三级全部落空是降级链的第四种结局，进同一个分母。
+
+    只统计成功点击等于自己给自己挑分母：eval-20260817 归档的 trace 里 8 次
+    失败点击的 selector 都写作 `text=...`，若按前缀记成 text 命中，会凭空
+    造出一批根本没发生过的 text 级命中。
+    """
+    outcome = _steps_outcome([
+        _step(level="role"),
+        _step(success=False, level="text"),
+    ])
+    counts = step_metrics_block(outcome)["selector_level_counts"]
+    assert counts["miss"] == 1
+    assert counts["text"] == 0
+    assert compute_metrics([outcome])["selector_level_mix"] == (
+        "css 0% · text 0% · role 50% · 未命中 50%（2 次点击 / 共 2 步）"
+    )
+
+
+def test_non_click_steps_stay_out_of_the_selector_denominator():
+    """非 click 步骤的 selector_level 是按前缀猜的，不能算命中。
+
+    tracer 只对 click 动作读 ToolResult.output 里的真实命中级别；type/extract
+    的 selector_level 来自 _parse_selector_level 的字符串前缀猜测。把猜测混进
+    分子会系统性高估 css。
+    """
+    outcome = _steps_outcome([
+        _step(level="role"),
+        _step(action="type", level="css"),
+        _step(action="extract", level=None),
+        _step(action="done", level=None),
+    ])
+    block = step_metrics_block(outcome)
+    assert block["selector_level_counts"]["css"] == 0
+    assert block["non_click_steps"] == 3
+    assert compute_metrics([outcome])["selector_level_mix"] == (
+        "css 0% · text 0% · role 100% · 未命中 0%（1 次点击 / 共 4 步）"
+    )
+
+
+def test_missing_selector_level_on_successful_click_is_surfaced_not_dropped():
+    """click 成功却拿不到命中级别时进 unresolved 桶，并且显示出来。
+
+    正常路径下这个数恒为 0；一旦 browser_click 不再写 selector_level，指标
+    应该暴露它，而不是把这些步骤悄悄并进某一级。
+    """
+    outcome = _steps_outcome([
+        _step(level="css"),
+        _step(level=None),
+        _step(level="xpath"),
+    ])
+    counts = step_metrics_block(outcome)["selector_level_counts"]
+    assert counts["unresolved"] == 2
+    assert "未解析命中级别 2 步" in compute_metrics([outcome])["selector_level_mix"]
+
+
+def test_selector_mix_is_na_when_no_click_step_ran():
+    outcome = _steps_outcome([_step(action="extract", level=None)])
+    assert compute_metrics([outcome])["selector_level_mix"] == "N/A（0 次点击 / 共 1 步）"
+
+
+def test_step_metrics_block_invariants_hold_for_every_step():
+    """每一步都必须落进某个桶，且逐步耗时与步数一一对应。
+
+    这两条不变式是「统计时没有步骤被悄悄跳过」的机械证明。
+    """
+    records = [
+        _step(level="css"), _step(success=False, level="text"),
+        _step(level=None), _step(action="done", level=None),
+        {"action": "click", "success": True, "selector_level": "role"},
+    ]
+    outcome = _steps_outcome(records)
+    block = step_metrics_block(outcome)
+    total = sum(block["selector_level_counts"].values()) + block["non_click_steps"]
+    assert total == len(records)
+    assert len(block["step_durations_ms"]) == len(records)
+    # duration_ms 缺失的那一步留 None，不从列表里删掉。
+    assert block["step_durations_ms"][-1] is None
+
+
+def test_step_latency_samples_skip_missing_durations_but_keep_the_gap_visible():
+    outcome = _steps_outcome([
+        _step(duration_ms=100),
+        {"action": "done", "success": True, "selector_level": None},
+        _step(duration_ms=300),
+    ])
+    assert compute_metrics([outcome])["step_latency_p50_p95_ms"] == "100 / 300（n=2 步）"
+    assert compute_raw_metrics([outcome])["step_total"] == 3
+
+
+def test_single_step_case_reports_the_same_value_for_both_percentiles():
+    outcome = _steps_outcome([_step(duration_ms=812)])
+    assert compute_metrics([outcome])["step_latency_p50_p95_ms"] == "812 / 812（n=1 步）"
+
+
+def test_step_latency_over_an_even_number_of_samples():
+    """偶数个样本不做插值：p50 取排序后第 n/2 个。"""
+    outcome = _steps_outcome([_step(duration_ms=d) for d in (400, 100, 300, 200)])
+    assert compute_metrics([outcome])["step_latency_p50_p95_ms"] == "200 / 400（n=4 步）"
+
+
+def test_failed_steps_still_count_toward_latency():
+    """失败步骤照样耗时，把它们从延迟里摘掉会让 p95 只反映顺利的那些步。"""
+    outcome = _steps_outcome([
+        _step(duration_ms=100),
+        _step(success=False, duration_ms=30000),
+    ])
+    assert compute_metrics([outcome])["step_latency_p50_p95_ms"] == "100 / 30000（n=2 步）"
+
+
+def test_round_latency_takes_one_sample_per_run():
+    outcomes = [
+        _steps_outcome([_step(duration_ms=10)], duration_s=5.0),
+        _steps_outcome([_step(duration_ms=20), _step(duration_ms=30)], duration_s=41.75),
+    ]
+    metrics = compute_metrics(outcomes)
+    # 整轮按运行取样（n=2），单步按步取样（n=3）——两个分母刻意不同。
+    assert metrics["round_latency_p50_p95_s"] == "5.0 / 41.8（n=2 次运行）"
+    assert metrics["step_latency_p50_p95_ms"] == "20 / 30（n=3 步）"
+
+
+def test_round_latency_skips_cases_without_agent_result():
+    """崩溃的 case 没有 duration_s，不能当成 0 秒混进分位数。"""
+    outcomes = [_steps_outcome([_step(duration_ms=10)], duration_s=9.0), _outcome(crash="boom")]
+    assert compute_metrics(outcomes)["round_latency_p50_p95_s"] == "9.0 / 9.0（n=1 次运行）"
+
+
+def test_infra_error_runs_are_excluded_from_latency_and_the_exclusion_is_stated():
+    """基础设施故障量到的是网络超时，不是 agent 的耗时；排除但要写出来。
+
+    口径与 task_success_rate 一致：一条 open_failed 就是 3 次 30s 重试，在
+    n≈30 的样本里足以一个人决定 p95。
+    """
+    outcomes = [
+        _steps_outcome([_step(duration_ms=100)], duration_s=8.0),
+        _steps_outcome(
+            [_step(success=False, duration_ms=90000)], duration_s=90.0,
+            fail_reason="open_failed: net::ERR_TIMED_OUT",
+        ),
+    ]
+    metrics = compute_metrics(outcomes)
+    assert metrics["step_latency_p50_p95_ms"] == (
+        "100 / 100（n=1 步）（基础设施故障 1 次运行未计入）"
+    )
+    assert metrics["round_latency_p50_p95_s"] == (
+        "8.0 / 8.0（n=1 次运行）（基础设施故障 1 次运行未计入）"
+    )
+    # selector 分布走同一个计分集合，不另立第二套排除口径。
+    assert metrics["selector_level_mix"] == (
+        "css 100% · text 0% · role 0% · 未命中 0%（1 次点击 / 共 1 步）"
+    )
+
+
+def test_multi_run_denominators_count_runs_not_cases():
+    """--run-count > 1 时分母随运行次数增长，不按 case 去重。
+
+    问的是「随便挑一次运行/一步，耗时大概多少」，把三轮折成一条 case 会让
+    分位数回答另一个问题。
+    """
+    outcomes = [
+        _steps_outcome([_step(duration_ms=100 * (r + 1))], duration_s=float(r + 1), run_index=r)
+        for r in range(3)
+    ]
+    metrics = compute_metrics(outcomes)
+    assert metrics["step_latency_p50_p95_ms"] == "200 / 300（n=3 步）"
+    assert metrics["round_latency_p50_p95_s"] == "2.0 / 3.0（n=3 次运行）"
+    assert metrics["selector_level_mix"] == (
+        "css 100% · text 0% · role 0% · 未命中 0%（3 次点击 / 共 3 步）"
+    )
+
+
+def test_latency_metrics_are_na_for_an_empty_batch():
+    metrics = compute_metrics([])
+    assert metrics["step_latency_p50_p95_ms"] == "N/A"
+    assert metrics["round_latency_p50_p95_s"] == "N/A"
+    assert metrics["selector_level_mix"] == "N/A（0 次点击 / 共 0 步）"
+
+
+def test_raw_metrics_expose_the_same_counts_as_the_formatted_row():
+    outcome = _steps_outcome([
+        _step(level="css", duration_ms=100),
+        _step(level="role", duration_ms=300),
+        _step(success=False, level="text", duration_ms=200),
+        _step(action="done", level=None, duration_ms=50),
+    ], duration_s=12.5)
+    raw = compute_raw_metrics([outcome])
+    assert (raw["selector_hit_css"], raw["selector_hit_role"], raw["selector_miss"]) == (1, 1, 1)
+    assert (raw["click_steps"], raw["non_click_steps"]) == (3, 1)
+    assert (raw["step_latency_p50_ms"], raw["step_latency_p95_ms"]) == (100, 300)
+    assert raw["step_latency_sample_count"] == 4
+    assert raw["round_latency_p50_s"] == 12.5
+    assert raw["latency_excluded_infra_runs"] == 0
+
+
+def test_case_record_carries_selector_counts_and_step_durations():
+    """新指标的原始数据必须与 step_success_count 同级地落进 results.json。"""
+    outcome = _steps_outcome([
+        _step(level="css", duration_ms=100),
+        _step(action="done", level=None, duration_ms=50),
+    ])
+    record = _build_case_record(outcome, "local")
+    assert record["selector_level_counts"]["css"] == 1
+    assert record["non_click_steps"] == 1
+    assert record["step_durations_ms"] == [100, 50]
+    # 整轮耗时不在顶层复制，复核时读 agent_result 里那一个字段。
+    assert "round_duration_ms" not in record
+    assert record["agent_result"]["duration_s"] == 1.0
+
+
+def test_metrics_can_be_recomputed_from_results_json_alone():
+    """自足性的可执行证明：脱离 traces/，results.json 能重算出同一组数字。
+
+    `traces/` 不进版本库。这里把 outcomes 序列化成 results.json，再只用
+    记录里的字段还原聚合输入——两边结果必须逐字段相等，否则 artifact 里
+    存的就不是复核所需的全部原始数据。
+    """
+    outcomes = [
+        _steps_outcome([
+            _step(level="css", duration_ms=100),
+            _step(success=False, level="text", duration_ms=250),
+            _step(action="extract", level=None, duration_ms=70),
+        ], duration_s=6.5),
+        _steps_outcome([_step(level="role", duration_ms=900)], duration_s=18.25),
+        _steps_outcome(
+            [_step(duration_ms=90000)], duration_s=90.0,
+            fail_reason="open_failed: net::ERR_TIMED_OUT",
+        ),
+    ]
+    results = build_results_json({"local": outcomes})
+
+    from_memory = aggregate_step_metrics(step_metric_entries(outcomes))
+    from_artifact = aggregate_step_metrics(
+        step_metric_entries_from_records(results["cases"])
+    )
+    assert from_artifact == from_memory
+    assert from_artifact["excluded_infra_runs"] == 1
+
+
+def test_pre_v3_artifact_records_yield_na_instead_of_a_fake_zero():
+    """旧 artifact 没有这些字段，复算结果必须是 N/A，而不是看不出来是假的 0。"""
+    legacy = [{
+        "case_id": "L01", "is_infra_error": False,
+        "step_success_count": 2, "step_total": 2,
+        "agent_result": None,
+    }]
+    aggregate = aggregate_step_metrics(step_metric_entries_from_records(legacy))
+    assert aggregate["step_total"] == 0
+    assert aggregate["step_latency_ms"]["n"] == 0
+    assert aggregate["round_latency_s"]["p50"] is None
+    assert _format_selector_mix(aggregate) == "N/A（0 次点击 / 共 0 步）"
+
+
+def test_artifact_summary_renders_the_new_metric_rows(tmp_path):
+    """三项新指标必须出现在 artifact 的 summary.md 里，和报告同源。"""
+    outcome = _steps_outcome([_step(level="role", duration_ms=1200)], duration_s=4.0)
+    provenance = build_provenance(AgentConfig(), "local", None, ["L01"], "abc", False)
+    summary = render_artifact_summary(
+        {"local": compute_metrics([outcome])}, {"local": [outcome]}, provenance,
+    )
+    assert "| selector_level_mix | css 0% · text 0% · role 100%" in summary
+    assert "| step_latency_p50_p95_ms | 1200 / 1200（n=1 步） |" in summary
+    assert "| round_latency_p50_p95_s | 4.0 / 4.0（n=1 次运行） |" in summary
+
+
+# ---------- token 成本 / 成本 × 难度 ----------
+
+
+def _usage(planner=(0, 0), selector=(0, 0), extractor=None, cache_read=0):
+    """构造一份「按调用方分列」的用量块，元组是 (input_tokens, output_tokens)。"""
+    block = {}
+    for name, pair in (("planner", planner), ("selector", selector), ("extractor", extractor)):
+        if pair is None or pair == (0, 0):
+            continue
+        block[name] = {
+            "calls": 1, "input_tokens": pair[0], "output_tokens": pair[1],
+            "cache_read_input_tokens": cache_read,
+        }
+    return block
+
+
+def _cost_outcome(usage, *, verify_usage=None, fail_reason=None, run_index=0, crash=None):
+    if crash is not None:
+        return _outcome(crash=crash, verify_llm_usage=verify_usage)
+    return _outcome(
+        agent_result=_agent_result(
+            llm_usage=usage, success=fail_reason is None, fail_reason=fail_reason,
+        ),
+        verify_success=fail_reason is None,
+        verify_llm_usage=verify_usage,
+        run_index=run_index,
+    )
+
+
+def test_agent_token_cost_reports_mean_per_run_with_input_output_split():
+    outcomes = [
+        _cost_outcome(_usage(planner=(500, 40), selector=(620, 25))),
+        _cost_outcome(_usage(planner=(700, 50), selector=(830, 30))),
+    ]
+    # 总计 in 2650 / out 145，两次运行 -> 均值 1325 / 72.5，合计 1397.5。
+    # 格式化用 :.0f，与本文件其余百分比一致，走 Python 的取偶舍入：
+    # 72.5 -> 72，1397.5 -> 1398。
+    assert compute_metrics(outcomes)["agent_tokens_per_run"] == (
+        "1398（in 1325 · out 72 · n=2 次运行）"
+    )
+
+
+def test_judge_tokens_are_reported_separately_from_agent_cost():
+    """判定开销不并进任务成本：否则同一条任务换个 verify_mode 就"变贵"了。"""
+    outcomes = [_cost_outcome(
+        _usage(planner=(500, 40)),
+        verify_usage={"judge": {"calls": 1, "input_tokens": 300, "output_tokens": 20,
+                                "cache_read_input_tokens": 0}},
+    )]
+    metrics = compute_metrics(outcomes)
+    assert metrics["agent_tokens_per_run"] == "540（in 500 · out 40 · n=1 次运行）"
+    assert metrics["judge_tokens_per_run"] == "320（in 300 · out 20 · n=1 次运行）"
+
+
+def test_cases_without_a_judge_call_stay_out_of_the_judge_denominator():
+    """exact / json_schema 的 case 根本不调 LLM，不该把 judge 的每轮均值拉低。"""
+    outcomes = [
+        _cost_outcome(_usage(planner=(500, 40))),
+        _cost_outcome(
+            _usage(planner=(500, 40)),
+            verify_usage={"judge": {"calls": 1, "input_tokens": 300, "output_tokens": 20,
+                                    "cache_read_input_tokens": 0}},
+        ),
+    ]
+    assert compute_metrics(outcomes)["judge_tokens_per_run"] == "320（in 300 · out 20 · n=1 次运行）"
+
+
+def test_cache_read_is_reported_apart_from_input_tokens():
+    """命中缓存的输入与新输入不是一回事，合并会让"提示词变短"和"缓存生效"混为一谈。"""
+    outcomes = [_cost_outcome(_usage(planner=(500, 40), cache_read=120))]
+    value = compute_metrics(outcomes)["agent_tokens_per_run"]
+    assert value.startswith("540（in 500 · out 40 · n=1 次运行）")
+    assert value.endswith("（缓存读 120/轮）")
+
+
+def test_cache_read_clause_is_omitted_when_zero():
+    outcomes = [_cost_outcome(_usage(planner=(500, 40)))]
+    assert "缓存读" not in compute_metrics(outcomes)["agent_tokens_per_run"]
+
+
+def test_infra_error_runs_are_excluded_from_token_cost():
+    """一次 open_failed 根本没调过 LLM，算进分母只会稀释每轮均值。"""
+    outcomes = [
+        _cost_outcome(_usage(planner=(500, 40))),
+        _cost_outcome({}, fail_reason="open_failed: net::ERR_TIMED_OUT"),
+    ]
+    assert compute_metrics(outcomes)["agent_tokens_per_run"] == "540（in 500 · out 40 · n=1 次运行）"
+
+
+def test_crashed_run_without_agent_result_is_excluded():
+    outcomes = [_cost_outcome(_usage(planner=(500, 40))), _cost_outcome(None, crash="boom")]
+    assert compute_metrics(outcomes)["agent_tokens_per_run"] == "540（in 500 · out 40 · n=1 次运行）"
+
+
+def test_token_cost_is_na_for_an_empty_batch():
+    metrics = compute_metrics([])
+    assert metrics["agent_tokens_per_run"] == "N/A"
+    assert metrics["judge_tokens_per_run"] == "N/A"
+
+
+def test_multi_run_token_denominator_counts_runs_not_cases():
+    outcomes = [
+        _cost_outcome(_usage(planner=(100 * (r + 1), 0)), run_index=r) for r in range(3)
+    ]
+    # (100 + 200 + 300) / 3 = 200
+    assert compute_metrics(outcomes)["agent_tokens_per_run"] == "200（in 200 · out 0 · n=3 次运行）"
+
+
+def test_cost_by_difficulty_column_appears_in_the_level_table():
+    """「成本 × 难度」：分层表按 level 给出每轮 token 均值。"""
+    outcomes = [
+        _outcome(case=_case(id="L01", level="L1", capability="感知"),
+                 agent_result=_agent_result(task_id="L01", llm_usage=_usage(planner=(400, 20)))),
+        _outcome(case=_case(id="L18", level="L3", capability="执行"),
+                 agent_result=_agent_result(task_id="L18", llm_usage=_usage(planner=(1600, 80)))),
+    ]
+    rows = {r["level"]: r for r in compute_group_metrics(outcomes, "level", ("L1", "L2", "L3"))}
+    assert rows["L1"]["avg_tokens"] == "420"
+    assert rows["L3"]["avg_tokens"] == "1680"
+
+    table = "\n".join(render_group_tables(outcomes))
+    assert "avg_tokens" in table
+    assert "| L3 | 1 | 1 | 1/1（100%） | 2.0 | 1680 |" in table
+
+
+def test_group_without_usage_data_shows_na_not_zero():
+    outcomes = [_outcome(case=_case(id="L01", level="L1"), agent_result=_agent_result())]
+    rows = compute_group_metrics(outcomes, "level", ("L1",))
+    assert rows[0]["avg_tokens"] == "N/A"
+
+
+def test_raw_metrics_expose_token_totals_and_sample_counts():
+    outcomes = [
+        _cost_outcome(
+            _usage(planner=(500, 40), selector=(620, 25)),
+            verify_usage={"judge": {"calls": 1, "input_tokens": 300, "output_tokens": 20,
+                                    "cache_read_input_tokens": 0}},
+        ),
+    ]
+    raw = compute_raw_metrics(outcomes)
+    assert (raw["agent_input_tokens"], raw["agent_output_tokens"]) == (1120, 65)
+    assert raw["agent_llm_calls"] == 2
+    assert raw["agent_token_sample_runs"] == 1
+    assert raw["agent_tokens_per_run"] == pytest.approx(1185.0)
+    assert (raw["judge_input_tokens"], raw["judge_llm_calls"]) == (300, 1)
+
+
+def test_aggregate_token_cost_excludes_cache_read_from_the_billable_total():
+    aggregate = aggregate_token_cost([
+        {"planner": {"calls": 1, "input_tokens": 500, "output_tokens": 40,
+                     "cache_read_input_tokens": 1000}},
+    ])
+    assert aggregate["tokens_per_run"] == pytest.approx(540.0)
+    assert aggregate["totals"]["cache_read_input_tokens"] == 1000
+
+
+def test_case_record_keeps_agent_usage_in_agent_result_and_verify_usage_on_top():
+    """agent 侧用量已经在 agent_result 里，不在顶层复制；判定侧没有别的落点。"""
+    outcome = _cost_outcome(
+        _usage(planner=(500, 40)),
+        verify_usage={"judge": {"calls": 1, "input_tokens": 300, "output_tokens": 20,
+                                "cache_read_input_tokens": 0}},
+    )
+    record = _build_case_record(outcome, "local")
+    assert record["agent_result"]["llm_usage"]["planner"]["input_tokens"] == 500
+    assert record["verify_llm_usage"]["judge"]["input_tokens"] == 300
+    assert "llm_usage" not in record

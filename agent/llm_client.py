@@ -24,6 +24,7 @@ from anthropic.types import Message
 
 from agent.config import AgentConfig
 from agent.exceptions import LLMError
+from agent.llm_usage import record_message
 
 logger = logging.getLogger(__name__)
 
@@ -79,8 +80,10 @@ class LLMClient:
     ) -> T:
         """发起一次（含重试的）Messages API 调用，返回 parse_response 解析后的结果。
 
-        caller_name：仅用于日志前缀（如 "WebPlanner"/"ActionSelector"），
-            方便从日志里分辨是谁在重试，不影响重试逻辑本身。
+        caller_name：日志前缀（如 "WebPlanner"/"ActionSelector"），方便从日志里
+            分辨是谁在重试，不影响重试逻辑本身；同时经
+            agent.llm_usage.CALLER_USAGE_KEYS 映射成 token 用量的归因键。
+            新增调用方时必须在那张表里登记，否则用量会落进 "other"。
         create_kwargs：透传给 client.messages.create() 的其余参数
             （model/system/messages/tools/tool_choice/max_tokens 等）；
             timeout 统一取 self._config.llm_timeout，调用方不需要重复传。
@@ -112,6 +115,9 @@ class LLMClient:
                     timeout=self._config.llm_timeout, **create_kwargs
                 )
                 message = cast(Message, raw_message)
+                # 位置必须在 parse_response 之前：输出不可用而被 LLMOutputRetry
+                # 重试掉的调用同样消耗了 token，移到后面会漏记它们。
+                record_message(caller_name, message)
             except anthropic.RateLimitError as exc:
                 # 429 速率限制：免费模型速率窗口通常为 1 分钟，
                 # 短时间指数退避反而加剧频率压力，改用固定的 rate_limit_delay 更可靠。

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from agent.types import AgentResult, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
 from agent.privacy import extract_sensitive_values, redact_data, redact_text
+from agent.llm_usage import current_accumulator, usage_delta
 from agent.prompts import neutralize_boundary_tags
 
 # [Y3-2] Trace JSONL schema 版本号。v3 在 v2 的 observation / tool_output
@@ -55,6 +56,9 @@ class TraceLogger:
         # reset_step_timer()，第一步的 duration_ms 会从这一刻（TraceLogger
         # 构造时刻）算起，包含构造之后到第一次 record() 之间的全部耗时。
         self._last_time = time.monotonic()
+        # 逐步 token 归因的基准，与 _last_time 同理：record() 时用当前累计值减去
+        # 这份快照。主循环开始前不会发生 LLM 调用，初始基准为空。
+        self._last_usage_snapshot: dict[str, dict[str, int]] = {}
         # 仅保存在内存中；用于把 LLM 在 plan/reason 等字段里复述的 type 输入替换掉。
         self._sensitive_values: set[str] = set()
 
@@ -290,6 +294,13 @@ class TraceLogger:
         duration_ms = int((now - self._last_time) * 1000)
         self._last_time = now
 
+        accumulator = current_accumulator()
+        llm_usage: dict[str, dict[str, int]] | None = None
+        if accumulator is not None:
+            snapshot = accumulator.snapshot()
+            llm_usage = usage_delta(snapshot, self._last_usage_snapshot)
+            self._last_usage_snapshot = snapshot
+
         effective_safety = content_safety or obs.get(
             "content_safety", ContentSafetyAssessment(status="clean", signals=[])
         )
@@ -340,6 +351,13 @@ class TraceLogger:
             "screenshot": screenshot_path,
             "screenshot_omission_reason": screenshot_omission_reason,
             "duration_ms": duration_ms,
+            # 这一步新增的 token 用量，按调用方分列。不在采集区间内时为 null，
+            # 表示"没测"而不是 0。
+            #
+            # 附加字段，刻意不升 trace_schema_version：v3 的证据契约必需字段一个
+            # 没变，而升版会让 _records_have_complete_v3_evidence 判定全部新 trace
+            # 证据不完整。本次改动之前的 trace 没有这一项。
+            "llm_usage": llm_usage,
             "content_safety": effective_safety,
             # --- DS-Y3 新增字段 ---
             "trace_schema_version": _TRACE_SCHEMA_VERSION,
@@ -427,6 +445,8 @@ class TraceLogger:
             "fail_reason": self._redact(result.get("fail_reason")),
             "trace_file": self.trace_path,
             "last_screenshot": result.get("last_screenshot"),
+            # 整轮 agent 侧 token 用量，按调用方分列；Verifier 的用量不在这里。
+            "llm_usage": result.get("llm_usage"),
             "privacy_redaction_version": _PRIVACY_REDACTION_VERSION,
         }
         with open(self.report_path, "w", encoding="utf-8") as f:
