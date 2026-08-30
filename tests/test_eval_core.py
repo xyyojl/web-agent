@@ -1003,8 +1003,12 @@ def test_build_provenance_contains_all_required_fields():
         "generated_at", "suite_argument", "case_argument", "case_ids",
         "model", "vision", "max_steps", "max_fail", "git_commit",
         "git_dirty", "artifact_format_version",
+        # 可由环境变量覆盖、git_commit 捕捉不到，而它们同时影响延迟与 token
+        "llm_timeout", "llm_retry",
     }
     assert required.issubset(provenance.keys())
+    assert provenance["llm_timeout"] == config.llm_timeout
+    assert provenance["llm_retry"] == config.llm_retry
     assert provenance["git_dirty"] is True
     assert provenance["artifact_format_version"] == 3
 

@@ -1068,6 +1068,9 @@ async def main_async(
         "git_commit": git_commit,
         "git_dirty": git_dirty,
         "model": base_config.model,
+        # 同 eval artifact：两者影响延迟与 token，且可由环境变量覆盖。
+        "llm_timeout": base_config.llm_timeout,
+        "llm_retry": base_config.llm_retry,
         "model_pinning_caveat": _MODEL_PINNING_CAVEAT,
         "experiment": experiment,
         "arms": [dataclasses.asdict(arm) for arm in arms],

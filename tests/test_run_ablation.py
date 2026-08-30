@@ -541,6 +541,10 @@ async def test_no_artifact_dir_writes_results_only(tmp_path):
     assert "artifact_format_version" in payload
     assert "prompt_fingerprints" in payload
     assert "included_case_ids" in payload
+    # llm_timeout / llm_retry 同时影响延迟与 token，且可由环境变量覆盖、
+    # git_commit 捕捉不到；不记录的话两份不同取值的 artifact 无法辨别。
+    assert payload["llm_timeout"] == AgentConfig.from_env().llm_timeout
+    assert payload["llm_retry"] == AgentConfig.from_env().llm_retry
 
 
 # ---------- prompt_fingerprint 单元测试 ----------
@@ -939,3 +943,4 @@ def test_latency_rows_are_na_when_an_arm_has_no_samples(capsys):
     )
     out = capsys.readouterr().out
     assert "| round_latency_p50_s | N/A | N/A | N/A |" in out
+

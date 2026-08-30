@@ -46,7 +46,8 @@ logger = logging.getLogger(__name__)
 # 2: run_index 改为 0 起，results.json 记录补齐可重算聚合所需的计数字段。
 # 3: 单条记录新增 selector_level_counts / non_click_steps / step_durations_ms
 #    与 token 用量（agent 侧随 agent_result.llm_usage，评测侧为顶层的
-#    verify_llm_usage），使新增指标同样脱离 traces/ 可复算。
+#    verify_llm_usage），使新增指标同样脱离 traces/ 可复算；provenance 补记
+#    llm_timeout / llm_retry。
 _ARTIFACT_FORMAT_VERSION = 3
 
 # suite 标签和指标顺序——run_eval.py 的 eval_summary.md 渲染和
@@ -1396,6 +1397,12 @@ def build_provenance(
         "vision": config.vision,
         "max_steps": config.max_steps,
         "max_fail": config.max_fail,
+        # 这两项同时影响延迟分位与 token 成本：超时切断一次调用后会重发整个
+        # prompt。它们可由 WEBAGENT_ 环境变量覆盖，所以 git_commit 捕捉不到——
+        # 不记录的话，两份用不同取值跑出的 artifact 在这两个指标上不可比，
+        # 而且看不出来。SDK 的 max_retries 写死在代码里，由 git_commit 覆盖。
+        "llm_timeout": config.llm_timeout,
+        "llm_retry": config.llm_retry,
         "git_commit": git_commit,
         "git_dirty": git_dirty,
         "artifact_format_version": _ARTIFACT_FORMAT_VERSION,
