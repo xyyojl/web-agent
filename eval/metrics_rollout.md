@@ -1,7 +1,7 @@
 # 新增三组指标：全量跑批与后处理清单
 
 **这是一份一次性的交接清单。** artifact 要提交进仓库,本文件不要——跑完并完成
-后处理之后,在提交新 artifact 的那个 commit 里把**本文件**删掉(见第 7 步)。
+后处理之后,在提交新 artifact 的那个 commit 里把**本文件**删掉(见第 8 步)。
 
 统计实现与单元测试已完成,但仓库里还没有带这两组指标的 artifact——旧 artifact
 的 `results.json` 没有对应字段,也无法补算(见第四节)。第一组真实数字只能来自
@@ -47,9 +47,55 @@ token 归因有三条容易被问到、已在实跑中验证过的口径:
    ```
    跑完再用 `provenance.json` 的 `model` 字段复核一次。模型不一致,新 artifact
    与 eval-20260817 就不可比。
-2. **工作区干净。** `provenance.json` 会记 `git_dirty`,为 true 时 `summary.md`
+2. **先量服务端健康度,不要凭感觉开跑。** 跑下方「服务端健康探针」,按那一节的
+   判据决定开不开跑。
+3. **工作区干净。** `provenance.json` 会记 `git_dirty`,为 true 时 `summary.md`
    顶部会挂一条「结果可能不对应该 commit」的提示。
-3. 起 8080 静态服务、命令形式、artifact 命名规则见 README「运行评测」一节。
+4. 起 8080 静态服务、命令形式、artifact 命名规则见 README「运行评测」一节。
+
+### 服务端健康探针
+
+2026-08-29 那次跑批撞上服务端降级:单条 case 耗时 508–834 秒(历史均值 61 秒),
+日志里满是 SDK 重试、超时、以及 HTTP 200 配空 content。按那个速度全量要 30 小时
+以上,而且测到的延迟是服务端的坏日子,不是 agent 的。
+
+下面这段绕开项目全部代码直连端点,发三次与 ActionSelector 同量级的请求:
+
+```bash
+uv run python - <<'PY'
+import asyncio, os, sys, time
+sys.path.insert(0, ".")
+from dotenv import load_dotenv
+load_dotenv(dotenv_path=os.path.join(os.getcwd(), ".env"))
+import anthropic
+from agent.config import AgentConfig
+from agent.prompts import SELECTOR_SYSTEM, SELECTOR_TOOLS
+
+OBS = "第 1 页，共 3 页。姓名 分数 部门。" * 90
+
+async def main():
+    cfg = AgentConfig.from_env()
+    client = anthropic.AsyncAnthropic(max_retries=0)
+    for _ in range(3):
+        t0 = time.monotonic()
+        m = await client.messages.create(
+            model=cfg.model, max_tokens=1024, timeout=120,
+            system=SELECTOR_SYSTEM, tools=SELECTOR_TOOLS,
+            tool_choice={"type": "any"},
+            messages=[{"role": "user", "content": OBS}])
+        dt = time.monotonic() - t0
+        print(f"  {dt:5.1f}s  in={m.usage.input_tokens}  {dt / m.usage.input_tokens * 1000:.1f} s/1k token")
+
+asyncio.run(main())
+PY
+```
+
+实测健康区间 **0.7–2.5 s/1k token**;**到 10 以上就别开跑**——不是数字难看,
+是测的东西错了(08-29 那次是 18–51)。
+
+这个区间本身就是**抖动**的量度:三次相同的请求上下差约 3.6 倍。抖动是端点的性质、
+不是 agent 的,它会进入每一个延迟样本——怎么读见第 5 步。
+
 
 ## 二、跑批命令
 
@@ -144,7 +190,21 @@ uv run pytest tests/test_render_chart.py -q
 > `tests/test_docs_config_contract.py` 用它验证 README 能区分「默认模型配置」与
 > 「artifact 的历史实际模型」,改掉会红。
 
-**5. 决定新指标要不要写进 README 结论**
+**5. 怎么读延迟数字(读之前先看这条)**
+
+先复核这批数据能不能用:拿 `duration_s` 除以 `llm_usage` 各调用方
+`input_tokens` 之和再乘 1000,得到与跑前探针同口径的 s/1k token,落在探针小节
+那个健康区间内即正常。超出一个数量级,这批的延迟部分就不能用,成功率仍然有效。
+
+能用的话,受端点抖动(见探针小节)约束,只能这样读:
+
+- **绝对值不要单独引用。** "整轮 p50 是 X 秒"对读者没有意义,换个时段就是另一个数。
+- **只有同一批数据内的比较成立。** 消融两臂交替跑,抖动摊到双方,"合并臂比拆分臂
+  低多少"可信;跨 artifact 比延迟不可信。
+- **`--run-count 3` 对延迟同样必需**,不只是为成功率。降到 1,延迟分位就只是
+  三次抽样里的一次。
+
+**6. 决定新指标要不要写进 README 结论**
 
 判据:**只有当数字能支撑一句有内容的话时才写。**
 
@@ -158,7 +218,7 @@ text 0 次、未命中 8 次。若全量跑批也呈现「text 那一级基本�
 也保持这个形状,它说明难度的代价体现在每步的上下文长度与重试次数上,而不是步数,
 这比单看成功率曲线多一个维度。注意那只是 n=1 的冒烟数据,不能当结论用。
 
-**6. 接着跑消融**
+**7. 接着跑消融**
 
 评测与消融**必须跑在同一份代码上**——消融的基线臂(`split`)在 L2/L3 上的成绩
 应当落进上面那次全量评测的噪声带内,这把"decider 重构有没有弄坏东西"从假设变成
@@ -188,7 +248,7 @@ git diff --stat <eval_commit>..<ablation_commit> \
 耗时:L2 11 条 + L3 16 条 = 27 条 × 2 臂 × 3 轮 = **162 次运行**,比全量评测还多,
 按 4–5 小时预留。
 
-**7. 收尾**
+**8. 收尾**
 
 ```bash
 uv run pytest tests/ -q
