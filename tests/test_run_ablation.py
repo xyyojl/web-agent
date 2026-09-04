@@ -897,7 +897,8 @@ def test_group_summary_reports_latency_percentiles_per_arm():
     assert group["metrics"]["step_latency_p50_p95_ms"] == "200 / 400（n=4 步）"
     assert group["metrics"]["round_latency_p50_p95_s"] == "8.0 / 20.0（n=2 次运行）"
     assert group["metrics"]["selector_level_mix"] == (
-        "css 0% · text 0% · role 100% · 未命中 0%（4 次点击 / 共 4 步）"
+        "一级 selector 0% · 二级 get_by_text 0% · 三级 get_by_role 100% · 未命中 0%"
+        "（4 次点击 / 共 4 步）"
     )
 
 

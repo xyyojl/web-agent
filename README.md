@@ -102,7 +102,7 @@ L6 评测层
 *   **L1 感知层 · BrowserStateObserver**：从浏览器提取结构化页面状态——URL、Title、可见文本摘要（默认最多 3000 字，可由 `WEBAGENT_OBS_TEXT_LIMIT` 覆盖）、交互元素列表（≤20 条）、截图路径，包装为 `ObserveResult` 喂给 LLM。
 *   **L2 推理层 · WebPlanner**：分析任务目标与当前页面状态，输出自然语言行动计划（`plan: str`），说明意图但不指定 selector。
 *   **L3 决策层 · ActionSelector**：基于 Planner 的计划做 Tool Calling，输出严格格式的结构化动作 `LLMAction`（action/selector/text/value/reason）。与 L2 拆为两次独立 LLM 调用，职责分离（推理需宽松格式、决策需严格 JSON，合并会互相干扰）。
-*   **L4 执行层 · PlaywrightExecutor + BrowserTools**：将 LLMAction 翻译为 Playwright 底层浏览器操作，三级 selector 降级（CSS → get_by_text → get_by_role），返回 `ToolResult`。
+*   **L4 执行层 · PlaywrightExecutor + BrowserTools**：将 LLMAction 翻译为 Playwright 底层浏览器操作，三级 selector 降级（`page.locator(selector)` → `get_by_text` → `get_by_role`；一级用哪个定位引擎由 selector 前缀决定，Observer 对按钮/链接主要产 `text=`、对表单控件产 `css=#id`），返回 `ToolResult`。
 *   **L5 记录层 · TraceLogger**：每步写入经脱敏的 `trace.jsonl`（含 Step / URL / observation 证据 / Action / tool_output / Reason / ToolResult）+ 截图 `step-N.png`。它支持证据复盘，但受输入值脱敏和第三方页面数据边界限制，并非“100% 原样审计”。trace_schema_version=3。
 *   **L6 评测层 · Verifier**：独立于主循环，对任务结果做评测。支持 exact / contains / json_schema / llm_judge / safety_block 五种模式按 case 指定，输出 `VerifyResult` 并汇总为 `eval_summary.md`。
 

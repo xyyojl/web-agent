@@ -624,14 +624,22 @@ def _step_success_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
 # compute_metrics 聚合时的输入，两者因此不可能漂。
 # 只拿 results.json 复算走 step_metric_entries_from_records() -> aggregate_step_metrics()。
 
-# browser_click() 的三级降级顺序：CSS selector -> get_by_text -> get_by_role。
+# browser_click() 的三级降级顺序：page.locator(selector) -> get_by_text -> get_by_role。
+# 键名沿用 css/text/role：它们同时是 trace.jsonl 与 results.json 里的取值，改名会
+# 让既有 artifact 不可比。展示用的名字见 _SELECTOR_BUCKET_LABELS。
 _SELECTOR_HIT_LEVELS = ("css", "text", "role")
 # miss：click 未成功，即三级全部落空。它是降级链的第四种结局，进同一个分母——
 #       只统计成功点击等于自己挑分母。
 # unresolved：click 成功却解析不出命中级别，正常路径下恒为 0。单独成桶是为了让
 #       它一旦不为 0 就暴露出来，而不是被并进别的桶。
 _SELECTOR_BUCKETS = _SELECTOR_HIT_LEVELS + ("miss", "unresolved")
-_SELECTOR_BUCKET_LABELS = {"css": "css", "text": "text", "role": "role", "miss": "未命中"}
+# 按降级链的级别命名，不按定位引擎——一级用哪个引擎取决于 selector 前缀。
+_SELECTOR_BUCKET_LABELS = {
+    "css": "一级 selector",
+    "text": "二级 get_by_text",
+    "role": "三级 get_by_role",
+    "miss": "未命中",
+}
 
 
 def _numeric(value: object) -> int | float | None:
@@ -794,11 +802,18 @@ def aggregate_step_metrics(entries: list[dict]) -> dict:
 
 
 def _format_selector_mix(aggregate: dict) -> str:
-    """渲染成 `css 5% · text 0% · role 74% · 未命中 21%（39 次点击 / 共 49 步）`。
+    """渲染成 `一级 selector 5% · 二级 get_by_text 0% · 三级 get_by_role 74% · 未命中 21%（39 次点击 / 共 49 步）`。
 
     分母是 click 步骤总数，不是全部步骤：extract / done 这些动作根本没走过降级
     链，放进分母只会按「这一批 case 里点击占比多少」稀释比例，指标就读不出东西
     了。非 click 步数仍然写在括号里——分母可以窄，但窄成什么样必须写出来。
+
+    桶名说的是「降级链的第几级命中」，不是「用哪种定位方式命中」：一级执行
+    page.locator(action["selector"])，引擎由 selector 前缀决定，而 observer 对
+    button/a 主要产 `text=可见文字`、只对表单控件产 `css=#id`（agent/observer.py），
+    因此一级命中多数并不是 CSS 命中——2026-09-03 那轮 72 次点击里一级命中 49 次，
+    其中 47 次的 selector 是 `text=`。二级 get_by_text 与这种一级是同一套文本匹配，
+    一级落空后它基本不可能翻盘，同一轮命中 0 次。
     """
     counts = aggregate["selector_level_counts"]
     click_steps = aggregate["click_steps"]

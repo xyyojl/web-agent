@@ -1357,7 +1357,8 @@ def test_selector_mix_counts_all_three_levels():
     assert (counts["css"], counts["text"], counts["role"]) == (2, 1, 1)
     assert (counts["miss"], counts["unresolved"]) == (0, 0)
     assert compute_metrics([outcome])["selector_level_mix"] == (
-        "css 50% · text 25% · role 25% · 未命中 0%（4 次点击 / 共 4 步）"
+        "一级 selector 50% · 二级 get_by_text 25% · 三级 get_by_role 25% · 未命中 0%"
+        "（4 次点击 / 共 4 步）"
     )
 
 
@@ -1365,7 +1366,8 @@ def test_selector_mix_with_only_one_level_present():
     """只出现某一级时，其余两级仍然显示为 0%，而不是整项消失。"""
     outcome = _steps_outcome([_step(level="role"), _step(level="role")])
     assert compute_metrics([outcome])["selector_level_mix"] == (
-        "css 0% · text 0% · role 100% · 未命中 0%（2 次点击 / 共 2 步）"
+        "一级 selector 0% · 二级 get_by_text 0% · 三级 get_by_role 100% · 未命中 0%"
+        "（2 次点击 / 共 2 步）"
     )
 
 
@@ -1384,7 +1386,8 @@ def test_failed_click_counts_as_miss_not_as_a_hit():
     assert counts["miss"] == 1
     assert counts["text"] == 0
     assert compute_metrics([outcome])["selector_level_mix"] == (
-        "css 0% · text 0% · role 50% · 未命中 50%（2 次点击 / 共 2 步）"
+        "一级 selector 0% · 二级 get_by_text 0% · 三级 get_by_role 50% · 未命中 50%"
+        "（2 次点击 / 共 2 步）"
     )
 
 
@@ -1405,7 +1408,8 @@ def test_non_click_steps_stay_out_of_the_selector_denominator():
     assert block["selector_level_counts"]["css"] == 0
     assert block["non_click_steps"] == 3
     assert compute_metrics([outcome])["selector_level_mix"] == (
-        "css 0% · text 0% · role 100% · 未命中 0%（1 次点击 / 共 4 步）"
+        "一级 selector 0% · 二级 get_by_text 0% · 三级 get_by_role 100% · 未命中 0%"
+        "（1 次点击 / 共 4 步）"
     )
 
 
@@ -1518,7 +1522,8 @@ def test_infra_error_runs_are_excluded_from_latency_and_the_exclusion_is_stated(
     )
     # selector 分布走同一个计分集合，不另立第二套排除口径。
     assert metrics["selector_level_mix"] == (
-        "css 100% · text 0% · role 0% · 未命中 0%（1 次点击 / 共 1 步）"
+        "一级 selector 100% · 二级 get_by_text 0% · 三级 get_by_role 0% · 未命中 0%"
+        "（1 次点击 / 共 1 步）"
     )
 
 
@@ -1536,7 +1541,8 @@ def test_multi_run_denominators_count_runs_not_cases():
     assert metrics["step_latency_p50_p95_ms"] == "200 / 300（n=3 步）"
     assert metrics["round_latency_p50_p95_s"] == "2.0 / 3.0（n=3 次运行）"
     assert metrics["selector_level_mix"] == (
-        "css 100% · text 0% · role 0% · 未命中 0%（3 次点击 / 共 3 步）"
+        "一级 selector 100% · 二级 get_by_text 0% · 三级 get_by_role 0% · 未命中 0%"
+        "（3 次点击 / 共 3 步）"
     )
 
 
@@ -1628,7 +1634,7 @@ def test_artifact_summary_renders_the_new_metric_rows(tmp_path):
     summary = render_artifact_summary(
         {"local": compute_metrics([outcome])}, {"local": [outcome]}, provenance,
     )
-    assert "| selector_level_mix | css 0% · text 0% · role 100%" in summary
+    assert "| selector_level_mix | 一级 selector 0% · 二级 get_by_text 0% · 三级 get_by_role 100%" in summary
     assert "| step_latency_p50_p95_ms | 1200 / 1200（n=1 步） |" in summary
     assert "| round_latency_p50_p95_s | 4.0 / 4.0（n=1 次运行） |" in summary
 
