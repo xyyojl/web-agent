@@ -19,6 +19,8 @@ from eval.eval_core import (
     ArtifactError,
     CASE_DIRS,
     CaseOutcome,
+    EvalAborted,
+    InfraFailureStreak,
     _avg_steps_value,
     _build_case_record,
     _format_selector_mix,
@@ -486,6 +488,68 @@ def test_infra_error_does_not_swallow_ordinary_or_successful_cases():
     assert passing.is_infra_error is False
     assert _task_success_counts([ordinary, crashed, passing]) == (1, 3)
     assert "基础设施故障" not in compute_metrics([ordinary, crashed, passing])["task_success_rate"]
+
+
+def test_infra_failure_streak_aborts_after_consecutive_infra_errors():
+    """连续三条基础设施故障必须中止跑批，异常消息里带上是哪几条。"""
+    streak = InfraFailureStreak()
+    reason = "open_failed: 启动浏览器失败: BrowserType.launch: Target page, context or browser has been closed"
+
+    for case_id in ("L01", "L02"):
+        streak.record(_outcome(
+            case=_case(id=case_id),
+            agent_result=_agent_result(fail_reason=reason, success=False),
+            verify_success=False,
+        ))
+
+    with pytest.raises(EvalAborted) as excinfo:
+        streak.record(_outcome(
+            case=_case(id="L03"),
+            agent_result=_agent_result(fail_reason=reason, success=False),
+            verify_success=False,
+        ))
+
+    message = str(excinfo.value)
+    assert "连续 3 条" in message
+    assert "L01" in message and "L02" in message and "L03" in message
+
+
+def test_infra_failure_streak_resets_on_measured_case():
+    """中间只要有一条真的测出了结果，就说明环境还活着，计数必须清零。"""
+    streak = InfraFailureStreak()
+
+    def infra(case_id: str):
+        return _outcome(
+            case=_case(id=case_id),
+            agent_result=_agent_result(fail_reason="open_failed: 超时", success=False),
+            verify_success=False,
+        )
+
+    streak.record(infra("L01"))
+    streak.record(infra("L02"))
+    streak.record(_outcome(
+        agent_result=_agent_result(fail_reason="verify_failed: 不一致", success=False),
+        verify_success=False,
+    ))
+    assert streak.count == 0
+
+    streak.record(infra("L04"))
+    streak.record(infra("L05"))  # 不抛：清零后这才是第 2 条
+
+
+def test_infra_failure_streak_message_is_redacted():
+    """中止消息会被打印，必须走与日志、artifact 同一条脱敏边界。"""
+    streak = InfraFailureStreak(limit=1)
+    outcome = _outcome(
+        agent_result=_agent_result(fail_reason="open_failed: 打开 https://x/?token=s3cr3t 失败", success=False),
+        verify_success=False,
+    )
+    outcome.sensitive_values.add("s3cr3t")
+
+    with pytest.raises(EvalAborted) as excinfo:
+        streak.record(outcome)
+
+    assert "s3cr3t" not in str(excinfo.value)
 
 
 def test_evidence_completeness_denominator_keeps_infra_errors():

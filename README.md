@@ -207,6 +207,7 @@ uv run python eval/run_eval.py --level L3 --cases L17,L18,L19   # 两者是与�
 - `--cases` 的语义与 `eval/run_ablation.py` 的同名参数一致，两者共用 `eval_core.select_cases()` 的筛选实现。
 - 过滤后一条都没选中会直接以退出码 1 终止，不会跑空还写出一份报告。
 - 旧的 `--case`（单个 case）仍可用，但已废弃，会打印一条提示。
+- 连续 3 条 case 因基础设施故障（`open_failed:` / `llm_error:`）失败时直接中止跑批：不写 `eval_summary.md`、不写 artifact、退出码 1。这类故障通常是粘住的，继续跑只会把剩下的 case 白跑一遍；判据见 `eval/metrics_rollout.md`。
 
 > ⚠️ 跑子集同样会覆盖 `eval/eval_summary.md`——它是固定路径的单份文件。子集报告不能当全量基线用；需要留存对比基线时请配合 `--artifact-dir`。
 
@@ -227,7 +228,7 @@ uv run python eval/run_eval.py --suite all \
 - `--artifact-dir`：指定后生成 `summary.md` / `results.json` / `provenance.json`，不传则保持原有 `eval_summary.md` 行为。
 - `--archive-case-traces`：归档指定 case 的 `trace.jsonl`、`report.json` 和截图到 artifact 目录的 `traces/<case_id>/` 下。
 
-> ⚠️ **`--suite local` 需要先起本地静态服务**：本地 40 条 case 的目标页面是 `http://localhost:8080/*.html`，对应 `eval/pages/` 下的静态 HTML 集。跑 `--suite local`（或 `all`）前需另开一个终端起服务，否则所有 case 会因连接超时而集体判负：
+> ⚠️ **`--suite local` 需要先起本地静态服务**：本地 40 条 case 的目标页面是 `http://localhost:8080/*.html`，对应 `eval/pages/` 下的静态 HTML 集。跑 `--suite local`（或 `all`）前需另开一个终端起服务，否则前 3 条 case 会连续 `open_failed`，跑批按上面那条判据中止（退出码 1，不写报告）：
 >
 > ```bash
 > uv run python -m http.server 8080 --directory eval/pages   # 标准库自带，零额外依赖

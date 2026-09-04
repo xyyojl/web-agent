@@ -275,6 +275,49 @@ def redact_outcome_failure_fields(outcome: CaseOutcome) -> tuple[str, str]:
     return task, fail_reason
 
 
+# 连续多少条 case 因基础设施故障失败就中止整次跑批（见 InfraFailureStreak）。
+# 取 3 而不是 1：单条失败可能只是一次瞬时抖动，executor 自己的启动重试和
+# call_with_retry 已经吃掉了这一层；连着三条都没测成，说明环境已经坏了。
+_INFRA_FAILURE_ABORT_THRESHOLD = 3
+
+
+class EvalAborted(Exception):
+    """跑批因连续基础设施故障中止，调用方应放弃本次结果并以非零状态退出。"""
+
+
+class InfraFailureStreak:
+    """统计连续的基础设施故障，越过阈值就抛 EvalAborted 让调用方停下。
+
+    这类故障往往是粘住的而不是零星的：2026-09-04 那次跑批从 L06 起连续
+    27 条 case 都因 Chromium 起不来而 open_failed，每条空跑 15 秒。继续跑
+    既拿不到可用数据，也会在 traces/ 里堆一批没有内容的 run。
+
+    只统计连续次数：任意一条 case 拿到判定结果（成功，或普通的任务失败）
+    即清零，因此偶发的单条环境抖动不会累积成中止。
+    """
+
+    def __init__(self, limit: int = _INFRA_FAILURE_ABORT_THRESHOLD) -> None:
+        self.limit = limit
+        self.count = 0
+        self._reasons: list[str] = []
+
+    def record(self, outcome: CaseOutcome) -> None:
+        """登记一条 case 的结果；连续基础设施故障达到阈值时抛 EvalAborted。"""
+        if not outcome.is_infra_error:
+            self.count = 0
+            self._reasons.clear()
+            return
+        self.count += 1
+        # 失败原因走与日志、artifact 同一条脱敏边界：异常消息同样会被打印。
+        _, safe_reason = redact_outcome_failure_fields(outcome)
+        self._reasons.append(f"{outcome.case.get('id', '?')}（{safe_reason}）")
+        if self.count >= self.limit:
+            raise EvalAborted(
+                f"连续 {self.count} 条 case 因基础设施故障失败，已中止本次跑批："
+                + "、".join(self._reasons)
+            )
+
+
 def load_cases(suite_dir: str) -> list[EvalCase]:
     """加载指定目录下的全部 *.json case 文件，按文件名排序。
 

@@ -36,6 +36,7 @@ def _make_outcome(
     succeeded: bool = True,
     crash: str | None = None,
     trace_dir: str | None = None,
+    fail_reason: str | None = None,
 ) -> CaseOutcome:
     """构造一个 mock CaseOutcome，用于测试 artifact 生成。"""
     case: EvalCase = {
@@ -59,7 +60,7 @@ def _make_outcome(
             "output": "hello" if succeeded else None,
             "steps": 2,
             "duration_s": 1.0,
-            "fail_reason": None if succeeded else "verify_failed",
+            "fail_reason": None if succeeded else (fail_reason or "verify_failed"),
             "trace_dir": trace_dir or "/tmp/fake-trace",
             "last_screenshot": "/tmp/fake.png",
         }
@@ -321,6 +322,30 @@ async def test_crash_reason_recorded(tmp_path):
 
 
 # ---------- 回归检查 ----------
+
+
+async def test_consecutive_infra_failures_abort_before_writing_summary(tmp_path):
+    """连续基础设施故障必须当场停跑：不写 eval_summary.md，退出码非零。
+
+    2026-09-04 那次跑批里 Chromium 连续起不来，后续 27 条 case 全部空跑 15 秒
+    才失败。停机判据要保的是两件事——不把剩下的 case 白跑完，以及不用一份
+    半截的结果覆盖上一次的全量基线。
+    """
+    summary_path = tmp_path / "eval_summary.md"
+    summary_path.write_text("上一次的全量基线\n", encoding="utf-8")
+    mock_outcome = _make_outcome(
+        succeeded=False,
+        fail_reason="open_failed: 启动浏览器失败: BrowserType.launch: Target page, context or browser has been closed",
+    )
+
+    with patch("eval.run_eval.run_one_case", new_callable=AsyncMock, return_value=mock_outcome) as mock_run:
+        with patch("eval.run_eval._SUMMARY_PATH", str(summary_path)):
+            with pytest.raises(SystemExit) as excinfo:
+                await run_eval.main_async("local")
+
+    assert excinfo.value.code == 1
+    assert mock_run.await_count == 3
+    assert summary_path.read_text(encoding="utf-8") == "上一次的全量基线\n"
 
 
 async def test_no_artifact_dir_writes_summary_only(tmp_path):

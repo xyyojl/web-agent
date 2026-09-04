@@ -94,6 +94,8 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     AgentConfig,
     ArtifactError,
     CaseOutcome,
+    EvalAborted,
+    InfraFailureStreak,
     _has_complete_evidence,
     _format_latency,
     _format_selector_mix,
@@ -251,8 +253,12 @@ async def _run_group(
     的 outcomes，后续 _group_summary 会把同一 case 的多次运行归入 runs[] 数组。
     先跑完所有 case 的第 1 轮，再跑第 2 轮，使同一轮内 case 间的环境差异
     最小化。
+
+    与 run_eval.py 同口径：连续多条 case 因基础设施故障失败时抛 EvalAborted
+    中止，不把剩下的分臂跑完（见 InfraFailureStreak）。
     """
     all_runs: list[list[CaseOutcome]] = []
+    infra_streak = InfraFailureStreak()
     for run_idx in range(run_count):
         outcomes: list[CaseOutcome] = []
         for idx, case in enumerate(cases):
@@ -267,6 +273,7 @@ async def _run_group(
             outcome = await run_one_case(case, config)
             _log_group_case_completion(label, outcome)
             outcomes.append(outcome)
+            infra_streak.record(outcome)
             is_last = idx == len(cases) - 1
             if config.case_delay > 0 and not is_last:
                 await asyncio.sleep(config.case_delay)
@@ -1025,7 +1032,12 @@ async def main_async(
             "=== 开始分臂 [%s] overrides=%s，共 %d 个 case，每臂运行 %d 次 ===",
             arm.label, arm.overrides, len(cases), run_count,
         )
-        group_runs = await _run_group(cases, group_config, arm.label, run_count)
+        try:
+            group_runs = await _run_group(cases, group_config, arm.label, run_count)
+        except EvalAborted as exc:
+            logger.error("[%s] %s", arm.label, exc)
+            logger.error("本次消融结果不可用，不会写出 artifact；请先修好运行环境再从头重跑")
+            sys.exit(1)
         runs_data[arm.label] = group_runs
         summaries[arm.label] = _group_summary(
             group_runs, group_config, arm.label, included_set, excluded_set,

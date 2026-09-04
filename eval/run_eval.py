@@ -48,7 +48,9 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     AgentConfig,
     ArtifactError,
     CaseOutcome,
+    EvalAborted,
     EvalCase,
+    InfraFailureStreak,
     _METRIC_ORDER,
     _SUITE_LABELS,
     _get_git_info,
@@ -209,10 +211,14 @@ async def _run_suite(
     case 连跑 n 次。理由是把时段性噪声（模型服务抖动、外网波动）摊到所有
     case 上，而不是集中砸在某一条身上——后者会让"这条 case 不稳定"和
     "跑它的那三分钟不稳定"变得无法区分。run_ablation.py 的多轮实现同理。
+
+    连续多条 case 因基础设施故障失败时抛 EvalAborted 中止，不把剩下的 case
+    跑完（见 InfraFailureStreak）。
     """
     if cases is None:
         cases = load_cases(CASE_DIRS[suite])
     outcomes: list[CaseOutcome] = []
+    infra_streak = InfraFailureStreak()
     for run_idx in range(run_count):
         if run_count > 1:
             # run_index 从 0 起序列化，但日志按人类习惯显示第 1..n 轮。
@@ -237,6 +243,7 @@ async def _run_suite(
             outcome.run_index = run_idx
             _log_case_completion(outcome)
             outcomes.append(outcome)
+            infra_streak.record(outcome)
             # 免费模型 RPM 较低，case 之间主动等待可避免触发 429。
             # 付费模型保持默认 case_delay=0，此分支不会执行。
             # 轮次之间同样要等——跨轮的第一条 case 紧跟着上一轮最后一条，
@@ -324,7 +331,15 @@ async def main_async(
             suite_cases = [c for c in load_cases(CASE_DIRS[suite]) if c.get("id") in suite_ids]
             if not suite_cases:
                 continue
-        outcomes = await _run_suite(suite, config, suite_cases, run_count=run_count)
+        try:
+            outcomes = await _run_suite(suite, config, suite_cases, run_count=run_count)
+        except EvalAborted as exc:
+            logger.error("%s", exc)
+            logger.error(
+                "本次结果不可用，%s 与 artifact 都不会写出；请先修好运行环境再从头重跑",
+                _SUMMARY_PATH,
+            )
+            sys.exit(1)
         if not outcomes:
             logger.warning("suite=%s 没有可运行的 case，已跳过该 suite 的汇总", suite)
             continue
