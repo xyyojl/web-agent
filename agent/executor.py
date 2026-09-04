@@ -4,6 +4,7 @@ SafetyError 外）统一转换为 ToolResult(success=False, error_msg=...)，
 不向上抛出，避免单步失败打断整条 agent loop。
 """
 
+import asyncio
 import logging
 
 from playwright.async_api import Browser, Page, Playwright, async_playwright
@@ -26,6 +27,9 @@ from agent.types import LLMAction, ObserveResult, ToolResult
 logger = logging.getLogger(__name__)
 
 _KNOWN_ACTIONS = ("click", "type", "scroll", "extract", "screenshot", "select", "done")
+
+# 浏览器启动失败的退避基数，与 browser_open 的超时重试同节奏：1s、2s。
+_LAUNCH_RETRY_BASE_DELAY_S = 1.0
 
 
 class PlaywrightExecutor:
@@ -55,31 +59,54 @@ class PlaywrightExecutor:
         浏览器启动阶段（Playwright/Chromium 进程本身）的异常也会被捕获
         转成 ToolResult(success=False)，同时主动清理已创建的部分资源，
         避免启动失败一半时残留孤儿进程。
+
+        启动失败按 config.open_retry 做有界退避重试：Chromium 进程可能在
+        启动阶段自己崩掉（Playwright 侧表现为 "Target page, context or
+        browser has been closed"），重开一次通常就能拿到可用的浏览器。
+        这里不按异常类型决定是否重试——启动阶段的各种失败在 Playwright 侧
+        都是同一个 Error 类型，据此分不出瞬时故障和"浏览器根本没装"，而后者
+        重试的代价只是多几次立即失败。
         """
-        try:
-            # 链式调用（.chromium/.new_page）作用在局部变量上——局部变量的
-            # 非 None 类型窄化比 self.xxx 这种实例属性更可靠，能避免类型
-            # 检查器把 self._playwright 仍当作 Playwright | None 处理而报
-            # "None 没有 chromium 属性"之类的警告。
-            # 但每一步成功后立刻同步给 self.*，而不是等三步都成功再一次性
-            # 赋值——否则中途失败（比如 new_page() 抛错）时 self._playwright/
-            # self._browser 仍是 None，下面的 self.close() 就清理不到已经
-            # 启动的 Chromium 进程，造成资源泄漏。
-            playwright = await async_playwright().start()
-            self._playwright = playwright
-            browser = await playwright.chromium.launch(headless=True)
-            self._browser = browser
-            page = await browser.new_page()
-            self.page = page
-        except Exception as exc:
-            logger.warning("PlaywrightExecutor 启动浏览器失败: %s", exc)
-            await self.close()
-            return ToolResult(
-                success=False,
-                page_changed=False,
-                output=None,
-                error_msg=f"启动浏览器失败: {exc}",
-            )
+        max_attempts = max(1, self.config.open_retry + 1)
+        for attempt in range(max_attempts):
+            will_retry = attempt + 1 < max_attempts
+            try:
+                # 链式调用（.chromium/.new_page）作用在局部变量上——局部变量的
+                # 非 None 类型窄化比 self.xxx 这种实例属性更可靠，能避免类型
+                # 检查器把 self._playwright 仍当作 Playwright | None 处理而报
+                # "None 没有 chromium 属性"之类的警告。
+                # 但每一步成功后立刻同步给 self.*，而不是等三步都成功再一次性
+                # 赋值——否则中途失败（比如 new_page() 抛错）时 self._playwright/
+                # self._browser 仍是 None，下面的 self.close() 就清理不到已经
+                # 启动的 Chromium 进程，造成资源泄漏。
+                playwright = await async_playwright().start()
+                self._playwright = playwright
+                browser = await playwright.chromium.launch(headless=True)
+                self._browser = browser
+                page = await browser.new_page()
+                self.page = page
+                break
+            except Exception as exc:
+                backoff = _LAUNCH_RETRY_BASE_DELAY_S * (2 ** attempt)
+                logger.warning(
+                    "PlaywrightExecutor 启动浏览器失败（第 %d/%d 次尝试）: %s%s",
+                    attempt + 1,
+                    max_attempts,
+                    exc,
+                    f"，{backoff:.0f}s 后退避重试" if will_retry else "，已达重试上限",
+                )
+                # 每次失败都立即清理：这一次可能已经起了 playwright 进程或
+                # Chromium，留到下一次尝试就成了没人回收的孤儿。
+                await self.close()
+                if will_retry:
+                    await asyncio.sleep(backoff)
+                    continue
+                return ToolResult(
+                    success=False,
+                    page_changed=False,
+                    output=None,
+                    error_msg=f"启动浏览器失败: {exc}",
+                )
 
         try:
             return await browser_open(self.page, url, self.config)

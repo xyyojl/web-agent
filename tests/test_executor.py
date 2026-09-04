@@ -16,8 +16,8 @@ from agent.executor import PlaywrightExecutor
 from agent.types import LLMAction, ObserveResult, ToolResult
 
 
-def _make_executor(tmp_path) -> PlaywrightExecutor:
-    config = AgentConfig(trace_dir=str(tmp_path))
+def _make_executor(tmp_path, **config_overrides) -> PlaywrightExecutor:
+    config = AgentConfig(trace_dir=str(tmp_path), **config_overrides)
     return PlaywrightExecutor(config)
 
 
@@ -255,7 +255,7 @@ async def test_execute_unexpected_exception_converted_to_tool_result(tmp_path):
 # ---------- open() 异常兜底路径 ----------
 
 async def test_open_chromium_launch_failure_returns_tool_result_and_cleans_up(tmp_path):
-    executor = _make_executor(tmp_path)
+    executor = _make_executor(tmp_path, open_retry=2)
 
     fake_playwright_ctx = AsyncMock()
     fake_playwright_ctx.chromium.launch = AsyncMock(side_effect=RuntimeError("Chromium 启动失败"))
@@ -264,13 +264,42 @@ async def test_open_chromium_launch_failure_returns_tool_result_and_cleans_up(tm
     fake_playwright_manager.start = AsyncMock(return_value=fake_playwright_ctx)
 
     with patch("agent.executor.async_playwright", return_value=fake_playwright_manager):
-        result = await executor.open("https://example.com")
+        with patch("agent.executor.asyncio.sleep", new=AsyncMock()):
+            result = await executor.open("https://example.com")
 
     assert result["success"] is False
     assert "启动浏览器失败" in _error_msg(result)
+    # open_retry=2 表示首次失败后再试 2 次，共 3 次 launch
+    assert fake_playwright_ctx.chromium.launch.await_count == 3
     # close() 应该已经把已创建的部分资源清理掉
     assert executor.page is None
     assert executor._browser is None
+
+
+async def test_open_retries_launch_after_transient_failure(tmp_path):
+    """启动阶段的失败可以是瞬时的（Chromium 进程刚起来就崩），重试应能救回。"""
+    executor = _make_executor(tmp_path, open_retry=2)
+
+    fake_page = AsyncMock()
+    fake_browser = AsyncMock()
+    fake_browser.new_page = AsyncMock(return_value=fake_page)
+    fake_playwright_ctx = AsyncMock()
+    fake_playwright_ctx.chromium.launch = AsyncMock(side_effect=[
+        RuntimeError("Target page, context or browser has been closed"),
+        fake_browser,
+    ])
+    fake_playwright_manager = MagicMock()
+    fake_playwright_manager.start = AsyncMock(return_value=fake_playwright_ctx)
+
+    ok = ToolResult(success=True, page_changed=True, output=None, error_msg=None)
+    with patch("agent.executor.async_playwright", return_value=fake_playwright_manager):
+        with patch("agent.executor.asyncio.sleep", new=AsyncMock()):
+            with patch("agent.executor.browser_open", new=AsyncMock(return_value=ok)):
+                result = await executor.open("https://example.com")
+
+    assert result["success"] is True
+    assert fake_playwright_ctx.chromium.launch.await_count == 2
+    assert executor.page is fake_page
 
 
 async def test_open_propagates_safety_error_from_browser_open(tmp_path):

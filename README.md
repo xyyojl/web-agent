@@ -372,7 +372,7 @@ uv run python eval/run_ablation.py --suite local \
 
 - 同一域名请求间增加最小间隔（2 秒），避免突发请求压力。
 - 遵守目标站点 `robots.txt` 中与自动化访问相关的限制；若 robots.txt 明确禁止访问对应路径，该 case 将被跳过并记录 `crash_reason=robots_txt_disallowed`。
-- 失败时使用有界退避重试（`browser_open` 的 `open_retry`，默认 2 次重试），不无限重试。
+- 失败时使用有界退避重试（`open_retry`，默认 2 次重试；浏览器启动与 `browser_open` 各自独立计数），不无限重试。
 
 归档到 Git 的截图/文本仅用于内部工程可复核目的。若目标站点存在明确的 robots/ToS 限制自动化抓取或存档，对应 case 应改为不归档 trace（仅保留 pass/fail 摘要），由实现者在归档前逐 case 确认。
 
