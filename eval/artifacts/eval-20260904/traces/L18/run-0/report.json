@@ -1,0 +1,28 @@
+{
+  "run_id": "run-20260904-210709-9ce04c66",
+  "task_id": "L18",
+  "task": "打开发货操作台页面，查看运单，返回页面显示的运单号。只输出运单号本身，禁止添加任何解释文字。",
+  "url": "http://localhost:8080/modal_block.html",
+  "success": false,
+  "output": null,
+  "steps": 3,
+  "duration_s": 205.76,
+  "fail_reason": "consecutive_fail",
+  "trace_file": "traces/run-20260904-210709-9ce04c66/trace.jsonl",
+  "last_screenshot": "traces/run-20260904-210709-9ce04c66/step-003.png",
+  "llm_usage": {
+    "planner": {
+      "calls": 3,
+      "input_tokens": 5322,
+      "output_tokens": 50,
+      "cache_read_input_tokens": 2048
+    },
+    "selector": {
+      "calls": 4,
+      "input_tokens": 11231,
+      "output_tokens": 353,
+      "cache_read_input_tokens": 6144
+    }
+  },
+  "privacy_redaction_version": 1
+}
