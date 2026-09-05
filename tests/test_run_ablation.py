@@ -40,6 +40,7 @@ def _make_outcome(
     crash: str | None = None,
     trace_dir: str | None = None,
     steps: int = 2,
+    fail_reason: str | None = None,
 ) -> CaseOutcome:
     """构造一个 mock CaseOutcome，用于测试 ablation artifact 生成。"""
     case: EvalCase = {
@@ -63,7 +64,7 @@ def _make_outcome(
             "output": "hello" if succeeded else None,
             "steps": steps,
             "duration_s": 1.0,
-            "fail_reason": None if succeeded else "verify_failed",
+            "fail_reason": None if succeeded else (fail_reason or "verify_failed"),
             "trace_dir": trace_dir or f"/tmp/fake-trace-{case_id}",
             "last_screenshot": f"/tmp/fake-{case_id}.png",
         }
@@ -96,6 +97,60 @@ def _mock_run_one_case_factory(steps_map: dict[str, int] | None = None):
 
 
 # ---------- 正向验证 ----------
+
+
+async def test_consecutive_llm_errors_do_not_abort_the_ablation(tmp_path):
+    """某一臂连续吐不出合法 tool_use，是被测效应而不是环境故障，不能中止实验。
+
+    2026-09-05 实测：merged 臂 36% 的运行以 llm_error 结束、split 臂只有 7%，
+    而按评测那套判据（llm_error 也计入连击），变量臂在 87 次运行里被中止的概率
+    约 94%——实验永远跑不完，恰恰是要测的差异把它停掉了。
+    """
+    artifact_dir = str(tmp_path / "ablation-llm-error")
+    results_path = str(tmp_path / "ablation_results.json")
+
+    async def _always_llm_error(case, _config):
+        return _make_outcome(
+            case_id=case.get("id", "?"),
+            succeeded=False,
+            fail_reason="llm_error: MergedDecider LLM 请求连续失败 3 次: tool_use 解析失败",
+        )
+
+    with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, side_effect=_always_llm_error):
+        with patch("eval.run_ablation._RESULTS_PATH", results_path):
+            await run_ablation.main_async(
+                suite_arg="local",
+                case_arg="L01,L02,L03",
+                artifact_dir=artifact_dir,
+                run_count=1,
+                exclude_from_avg=[],
+            )
+
+    assert os.path.isfile(os.path.join(artifact_dir, "ablation_results.json"))
+
+
+async def test_consecutive_open_failures_still_abort_the_ablation(tmp_path):
+    """浏览器起不来与分臂无关，那是真的环境故障，仍然当场停。"""
+    results_path = str(tmp_path / "ablation_results.json")
+
+    async def _always_open_failed(case, _config):
+        return _make_outcome(
+            case_id=case.get("id", "?"),
+            succeeded=False,
+            fail_reason="open_failed: 启动浏览器失败: BrowserType.launch: Target page, context or browser has been closed",
+        )
+
+    with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, side_effect=_always_open_failed):
+        with patch("eval.run_ablation._RESULTS_PATH", results_path):
+            with pytest.raises(SystemExit) as excinfo:
+                await run_ablation.main_async(
+                    suite_arg="local",
+                    case_arg="L01,L02,L03",
+                    artifact_dir=None,
+                    run_count=1,
+                    exclude_from_avg=[],
+                )
+    assert excinfo.value.code == 1
 
 
 async def test_artifact_generation_with_mock(tmp_path):

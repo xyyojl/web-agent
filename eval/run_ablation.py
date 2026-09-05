@@ -120,6 +120,13 @@ from agent.privacy import redact_data
 
 logger = logging.getLogger(__name__)
 
+# 消融的自动停机只认 open_failed：浏览器起不来与分臂无关，是真的环境故障。
+# llm_error 刻意不算——它可能是分臂效应而不是环境问题：2026-09-05 那次 merged 臂
+# 36% 的运行以 llm_error 结束（含"tool_use 解析失败"这类模型输出非法），split 臂
+# 只有 7%，而这个差异正是消融要测的东西。按 36% 算，87 次运行里撞上连续 3 次的
+# 概率约 94%，把它计入连击等于让变量臂几乎必然被中止、实验永远跑不完。
+_ABLATION_ABORT_PREFIXES = ("open_failed:",)
+
 _RESULTS_PATH = os.path.join(_PROJECT_ROOT, "eval", "ablation_results.json")
 
 # DS-W2: ablation artifact 格式版本
@@ -254,11 +261,12 @@ async def _run_group(
     先跑完所有 case 的第 1 轮，再跑第 2 轮，使同一轮内 case 间的环境差异
     最小化。
 
-    与 run_eval.py 同口径：连续多条 case 因基础设施故障失败时抛 EvalAborted
-    中止，不把剩下的分臂跑完（见 InfraFailureStreak）。
+    连续多条 case 因**浏览器起不来**（open_failed）失败时抛 EvalAborted 中止，
+    不把剩下的分臂跑完。与 run_eval.py 的区别是不把 llm_error 计入连击，理由见
+    _ABLATION_ABORT_PREFIXES。
     """
     all_runs: list[list[CaseOutcome]] = []
-    infra_streak = InfraFailureStreak()
+    infra_streak = InfraFailureStreak(prefixes=_ABLATION_ABORT_PREFIXES)
     for run_idx in range(run_count):
         outcomes: list[CaseOutcome] = []
         for idx, case in enumerate(cases):

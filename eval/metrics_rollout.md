@@ -73,11 +73,17 @@ uv run python eval/run_eval.py --suite all --run-count 3 \
 - **超时告警密度**。`LLM 调用失败（第 N/3 次尝试）: Request timed out` 这类 WARNING
   若出现在**超过三分之一**的 case 上就停。参考:2026-08-30 那次 L01–L04 每条都有
   1–2 次,早已越线,L01–L17 累计 38 次。
-- **连续基础设施故障(自动)**。连续 **3 条** case 因 `open_failed:` / `llm_error:`
-  失败时,`run_eval.py` 与 `run_ablation.py` 直接中止:不写 `eval_summary.md`、不写
-  artifact、退出码非零。参考:2026-09-04 那次 Chromium 连续起不来(崩溃报告见
-  `~/Library/Logs/DiagnosticReports/chrome-headless-shell-*.ips`),L06 之后 27 条
-  case 每条空跑 15 秒才失败。这一条不需要人盯,前两条仍然要盯。
+- **连续基础设施故障(自动)**。连续 **3 条** case 失败时跑批脚本直接中止:不写
+  `eval_summary.md`、不写 artifact、退出码非零。参考:2026-09-04 那次 Chromium 连续
+  起不来(崩溃报告见 `~/Library/Logs/DiagnosticReports/chrome-headless-shell-*.ips`),
+  L06 之后 27 条 case 每条空跑 15 秒才失败。这一条不需要人盯,前两条仍然要盯。
+
+  **两个跑批器算的东西不一样**:`run_eval.py` 算 `open_failed:` 与 `llm_error:`;
+  `run_ablation.py` **只算 `open_failed:`**。因为消融里某一臂特有的 `llm_error` 是
+  被测变量的效应,不是环境故障——2026-09-05 那次 merged 臂 36% 的运行以 `llm_error`
+  结束(含 `tool_use 解析失败` 这类模型输出非法),split 臂只有 7%;若把它计入连击,
+  变量臂在 87 次运行里被中止的概率约 94%,实验永远跑不完。消融的 LLM 侧仍然靠上面
+  那两条人工判据盯。
 
 停下来之后用下面的诊断探针判断服务端恢复没有,恢复了从头重跑——**不要接着跑**,
 半段健康半段降级的数据在延迟和成本上没法用。浏览器侧的对应动作是清掉残留进程

@@ -537,6 +537,27 @@ def test_infra_failure_streak_resets_on_measured_case():
     streak.record(infra("L05"))  # 不抛：清零后这才是第 2 条
 
 
+def test_infra_failure_streak_only_counts_the_given_prefixes():
+    """A/B 跑批要能收窄计数范围：某一臂特有的 llm_error 是被测效应，不是环境故障。"""
+    streak = InfraFailureStreak(prefixes=("open_failed:",))
+
+    for case_id in ("L01", "L02", "L03", "L04"):
+        streak.record(_outcome(
+            case=_case(id=case_id),
+            agent_result=_agent_result(fail_reason="llm_error: 连续失败 3 次", success=False),
+            verify_success=False,
+        ))
+    assert streak.count == 0
+
+    with pytest.raises(EvalAborted):
+        for case_id in ("L05", "L06", "L07"):
+            streak.record(_outcome(
+                case=_case(id=case_id),
+                agent_result=_agent_result(fail_reason="open_failed: 启动浏览器失败", success=False),
+                verify_success=False,
+            ))
+
+
 def test_infra_failure_streak_message_is_redacted():
     """中止消息会被打印，必须走与日志、artifact 同一条脱敏边界。"""
     streak = InfraFailureStreak(limit=1)

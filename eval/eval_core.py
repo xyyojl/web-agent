@@ -294,16 +294,25 @@ class InfraFailureStreak:
 
     只统计连续次数：任意一条 case 拿到判定结果（成功，或普通的任务失败）
     即清零，因此偶发的单条环境抖动不会累积成中止。
+
+    prefixes 决定哪些失败计入连击。默认与 _INFRA_ERROR_PREFIXES 一致；A/B 跑批
+    要收窄它——那里某一臂特有的 llm_error 恰恰是被测变量的效应，当成环境故障停
+    掉就等于把结论砍了（见 run_ablation._ABLATION_ABORT_PREFIXES）。
     """
 
-    def __init__(self, limit: int = _INFRA_FAILURE_ABORT_THRESHOLD) -> None:
+    def __init__(
+        self,
+        limit: int = _INFRA_FAILURE_ABORT_THRESHOLD,
+        prefixes: tuple[str, ...] = _INFRA_ERROR_PREFIXES,
+    ) -> None:
         self.limit = limit
+        self.prefixes = prefixes
         self.count = 0
         self._reasons: list[str] = []
 
     def record(self, outcome: CaseOutcome) -> None:
         """登记一条 case 的结果；连续基础设施故障达到阈值时抛 EvalAborted。"""
-        if not outcome.is_infra_error:
+        if outcome.succeeded or not outcome.display_fail_reason.startswith(self.prefixes):
             self.count = 0
             self._reasons.clear()
             return
