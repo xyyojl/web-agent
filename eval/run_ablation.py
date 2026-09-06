@@ -889,12 +889,41 @@ def render_ablation_summary(
             return "N/A"
         return f"{vision_value - dom_value:+.3f}"
 
+    def _infra_cell(summary):
+        """故障率取自 metrics，缺失时给 N/A：手工构造的 summary（测试夹具、
+        早于该指标的调用方）不该让整份 summary 渲染不出来。"""
+        return (summary.get("metrics") or {}).get("infra_error_rate", "N/A")
+
+    def _infra_counts(summary):
+        cell = _infra_cell(summary)
+        numerator, _, denominator = cell.partition("/")
+        if not denominator.isdigit():
+            return None, None
+        return int(numerator), int(denominator)
+
     dom = dom_summary
     vis = vision_summary
+    def _rate_cell(count, total):
+        return f"{_frac(count, total)}（{_pct(count / total) if total else 'N/A'}）"
+
+    def _rate_diff(dom_count, dom_total, vis_count, vis_total):
+        """百分点差。两臂分母可以不同（各自的基础设施故障数不一样），
+        差一个原始计数在那种情况下会误导——"多过了 1 次"在 2/2 与 3/3 之间毫无意义。"""
+        if not dom_total or not vis_total or dom_count is None or vis_count is None:
+            return "N/A"
+        delta = (vis_count / vis_total - dom_count / dom_total) * 100
+        return f"{delta:+,.0f} 个百分点"
+
     lines.append(
-        f"| task_success_rate | {_frac(dom['success_count'], dom['total'])} | "
-        f"{_frac(vis['success_count'], vis['total'])} | "
-        f"{vis['success_count'] - dom['success_count']:+d} |"
+        f"| task_success_rate | {_rate_cell(dom['success_count'], dom['total'])} | "
+        f"{_rate_cell(vis['success_count'], vis['total'])} | "
+        f"{_rate_diff(dom['success_count'], dom['total'], vis['success_count'], vis['total'])} |"
+    )
+    # 成功率的分母只含测成了的运行，故障率紧跟其后：两行合起来才是完整读数。
+    lines.append(
+        f"| infra_error_rate | {_infra_cell(dom)} | "
+        f"{_infra_cell(vis)} | "
+        f"{_rate_diff(*_infra_counts(dom), *_infra_counts(vis))} |"
     )
     lines.append(
         f"| avg_steps（原始均值） | {_raw_avg_steps(dom['avg_steps'])} | "
