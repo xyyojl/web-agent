@@ -153,6 +153,62 @@ async def test_consecutive_open_failures_still_abort_the_ablation(tmp_path):
     assert excinfo.value.code == 1
 
 
+async def test_arms_run_interleaved_and_counterbalanced(tmp_path):
+    """两臂必须逐 case 配对交替跑，且同一对里谁先跑要交替。
+
+    顺序执行会让分臂与时段共线：2026-09-05 的 planning 消融就是拆分臂跑在前、
+    合并臂跑在后，无法排除"服务端后半段变差"这一替代解释。配对交替把两臂的两次
+    运行压到相隔几十秒之内；先后顺序按奇偶配平，避免固定的位置效应。
+    """
+    order: list[tuple[str, str]] = []
+
+    async def _record(case, config):
+        label = "merged" if config.planning_mode == "merged" else "split"
+        order.append((case["id"], label))
+        return _make_outcome(case_id=case["id"])
+
+    with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, side_effect=_record):
+        with patch("eval.run_ablation._RESULTS_PATH", str(tmp_path / "ablation_results.json")):
+            await run_ablation.main_async(
+                suite_arg="local",
+                case_arg="L01,L02,L03",
+                artifact_dir=None,
+                run_count=2,
+                exclude_from_avg=[],
+                experiment="planning",
+            )
+
+    # 每条 case 的两臂必须紧挨着跑完，再进入下一条
+    pairs = [order[i:i + 2] for i in range(0, len(order), 2)]
+    for pair in pairs:
+        assert pair[0][0] == pair[1][0], f"同一对必须是同一条 case: {pair}"
+        assert {pair[0][1], pair[1][1]} == {"split", "merged"}, f"同一对必须覆盖两臂: {pair}"
+    # case 顺序不变，轮次仍是外层
+    assert [p[0][0] for p in pairs] == ["L01", "L02", "L03"] * 2
+    # 先后顺序按奇偶交替，两臂各领先一半
+    leaders = [pair[0][1] for pair in pairs]
+    assert leaders == ["split", "merged", "split", "merged", "split", "merged"], leaders
+
+
+async def test_artifact_records_execution_order(tmp_path):
+    """artifact 必须自报执行顺序——读数能否排除时段共线取决于它。"""
+    artifact_dir = str(tmp_path / "ablation-order")
+    mock_fn, _ = _mock_run_one_case_factory()
+    with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, side_effect=mock_fn):
+        with patch("eval.run_ablation._RESULTS_PATH", str(tmp_path / "ablation_results.json")):
+            await run_ablation.main_async(
+                suite_arg="local",
+                case_arg="L01,L02",
+                artifact_dir=artifact_dir,
+                run_count=1,
+                exclude_from_avg=[],
+            )
+
+    with open(os.path.join(artifact_dir, "ablation_results.json"), encoding="utf-8") as f:
+        payload = json.load(f)
+    assert payload["execution_order"] == "interleaved_by_case"
+
+
 async def test_artifact_generation_with_mock(tmp_path):
     """正向验证: mock outcomes + --artifact-dir → generates ablation_results.json + summary.md.
 
@@ -194,8 +250,8 @@ async def test_artifact_generation_with_mock(tmp_path):
     assert payload["git_commit"] == "start-sha"
     assert payload["git_dirty"] is False
 
-    # 验证 artifact_format_version（2：分臂注册 + 逐臂指纹 + 真实 token 成本）
-    assert payload["artifact_format_version"] == 2
+    # 验证 artifact_format_version（3：在 2 的基础上新增 execution_order）
+    assert payload["artifact_format_version"] == 3
 
     # 验证 included_case_ids 恰为 local suite 中除 L11 以外的全部 case
     included = payload["included_case_ids"]
@@ -726,13 +782,14 @@ async def test_ablation_logs_and_persistence_use_registered_type_values(tmp_path
 async def test_ablation_keeps_ordinary_task_summary_in_logs(caplog):
     """负向/兼容性验证：普通消融 case 保留可读任务摘要和成功状态。"""
     outcome = _make_outcome(case_id="L01", succeeded=True)
+    arm = run_ablation._EXPERIMENTS["vision"][0]
     with caplog.at_level(logging.INFO, logger="eval.run_ablation"):
         with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, return_value=outcome):
-            await run_ablation._run_group(
-                [outcome.case], AgentConfig(), "dom_only", run_count=1,
+            await run_ablation._run_arms_interleaved(
+                [outcome.case], (arm,), {arm.label: AgentConfig()}, run_count=1,
             )
 
-    assert "[dom_only] 开始运行 case L01" in caplog.text
+    assert "[dom_only] 第 1/1 轮，开始运行 case L01" in caplog.text
     assert "[dom_only] case L01 完成: PASS（任务：test task for L01）" in caplog.text
     assert "[REDACTED:browser_type_input]" not in caplog.text
 

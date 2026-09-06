@@ -310,7 +310,7 @@ uv run python eval/run_ablation.py --suite local \
 
 仓库里有两个消融实验，各自的结论只以自己的 artifact 为准：
 
-**拆分两次调用 vs 合并一次调用** — [ablation-20260905-planning](eval/artifacts/ablation-20260905-planning/ablation_results.json)，在 L2/L3 两层共 27 条计分 case 上每臂 87 次运行。合并把每步两次往返压成一次，但**端到端不可用率显著更高**：26% 的运行因 `llm_error` 拿不到可用调用，拆分臂只有 5%（Fisher p = 3.3×10⁻⁴）。在两臂都拿到完整数据的 15 条 case 上，任务成功率**没有可测差异**（76% vs 73%，p = 1.00），而 token 成本高出约 16%。基线（拆分）臂与 eval-20260904 同样那 27 条 case 的成绩一致（69% vs 73%，p = 0.72），说明 decider 重构没有改变拆分路径的表现。**已知局限**：两臂顺序执行，臂与时段共线；合并臂被排除的运行不是随机样本，因此延迟与"排除故障后的成功率"两项不作跨臂结论。详见 [planning 消融报告](eval/ablation_report_planning.md)。
+**拆分两次调用 vs 合并一次调用** — [ablation-20260905-planning](eval/artifacts/ablation-20260905-planning/ablation_results.json)，在 L2/L3 两层共 27 条计分 case 上每臂 87 次运行。合并把每步两次往返压成一次，但**端到端不可用率显著更高**：26% 的运行因 `llm_error` 拿不到可用调用，拆分臂只有 5%（Fisher p = 3.3×10⁻⁴）。在两臂都拿到完整数据的 15 条 case 上，任务成功率**没有可测差异**（76% vs 73%，p = 1.00），而 token 成本高出约 16%。基线（拆分）臂与 eval-20260904 同样那 27 条 case 的成绩一致（69% vs 73%，p = 0.72），说明 decider 重构没有改变拆分路径的表现。**已知局限**：两臂顺序执行，臂与时段共线（此后 `run_ablation.py` 已改为逐 case 配对交替，执行顺序记入 provenance，本 artifact 是改动前的最后一份）；合并臂被排除的运行不是随机样本，因此延迟与"排除故障后的成功率"两项不作跨臂结论。详见 [planning 消融报告](eval/ablation_report_planning.md)。
 
 **DOM-only vs DOM+Vision** — [ablation-20260730](eval/artifacts/ablation-20260730/ablation_results.json)：在 L01–L10 上每 case 运行 3 次（每组 30 条纳入 runs），DOM-only 成功率为 28/30、DOM+Vision 为 30/30（+2）；平均步数分别为 2.367 与 2.100。**但这份实验不具备区分度**：L01–L10 全部位于 L1 层，两组成绩都贴着天花板；那 +2 的两次差异经 trace 逐条核对，分别是抽取输出多了一对引号、以及 LLM Judge 返回缺少 `reason` 字段，都属于验证侧故障，与视觉模态无关。因此它不是 Vision 优势的弱证据，而是关于 Vision 的**零证据**。重做设计应改在 L2/L3 上运行并预先注册假设，详见 [vision 消融报告](eval/ablation_report_vision.md)。
 

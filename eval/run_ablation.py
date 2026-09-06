@@ -8,6 +8,11 @@ agent_tokens_per_run 等指标差异。
 - `planning`：Planner 与 ActionSelector 拆两次 LLM 调用 vs 合并成一次
   （`planning_mode`，实现见 agent/decider.py）。
 
+**两臂的执行方案（对所有实验生效）：逐 case 配对交替。** 同一条 case 的两臂运行
+相隔几十秒，先后顺序按奇偶配平；artifact 的 `execution_order` 字段记录它。这样
+分臂与时段不共线，case 同时成为匹配块。`ablation-20260905-planning` 早于这项改动，
+是两臂顺序跑的，其延迟对比不成立。
+
 **planning 实验的预注册声明（一）：测的是什么。** 两臂的差异不止调用次数，还
 包括 system prompt 文本、工具 schema 里多出的 plan 参数，以及"合并臂在规划时
 看得见 selector 而拆分臂的 Planner 看不见"。这三处伴随差异无法与调用次数分离，
@@ -127,12 +132,17 @@ logger = logging.getLogger(__name__)
 # 概率约 94%，把它计入连击等于让变量臂几乎必然被中止、实验永远跑不完。
 _ABLATION_ABORT_PREFIXES = ("open_failed:",)
 
+# 执行顺序写进 artifact：读数能不能排除"分臂与时段共线"取决于它，不该靠读者去猜。
+_EXECUTION_ORDER = "interleaved_by_case"
+
 _RESULTS_PATH = os.path.join(_PROJECT_ROOT, "eval", "ablation_results.json")
 
 # DS-W2: ablation artifact 格式版本
 # 2: 分臂改为按实验注册（--experiment），prompt_fingerprint 改为逐臂计算，
 #    runs[] 与 groups[] 补齐 token 用量（此前记为 null 的三个成本字段）。
-_ABLATION_ARTIFACT_FORMAT_VERSION = 2
+# 3: 新增 execution_order。没有该字段的 artifact 一律是两臂顺序跑的，
+#    版本号是"字段缺失"与"字段忘了写"之间唯一可判别的凭据。
+_ABLATION_ARTIFACT_FORMAT_VERSION = 3
 
 
 @dataclass(frozen=True)
@@ -251,41 +261,53 @@ def _log_group_case_completion(label: str, outcome: CaseOutcome) -> None:
         logger.warning("[%s] case %s 失败原因: %s", label, case_id, safe_reason)
 
 
-async def _run_group(
-    cases: list, config: AgentConfig, label: str, run_count: int,
-) -> list[list[CaseOutcome]]:
-    """运行一个分组的全部 case，支持多次运行。
+async def _run_arms_interleaved(
+    cases: list,
+    arms: tuple[AblationArm, ...],
+    configs: dict[str, AgentConfig],
+    run_count: int,
+) -> dict[str, list[list[CaseOutcome]]]:
+    """两臂逐 case 配对交替执行，返回 {分臂标签: [每一轮的 outcomes]}。
 
-    DS-W2 [W2-3]: 当 run_count > 1 时，外层 list 每个元素是一轮完整运行
-    的 outcomes，后续 _group_summary 会把同一 case 的多次运行归入 runs[] 数组。
-    先跑完所有 case 的第 1 轮，再跑第 2 轮，使同一轮内 case 间的环境差异
-    最小化。
+    不是"跑完一臂再跑另一臂"：托管模型服务的质量在小时尺度上会漂，顺序执行会让
+    分臂与时段共线，差异归不了因。2026-09-05 的 planning 消融实测过这件事——合并
+    臂前后半的 llm_error 率是 37% 与 18%，而两臂本就跑在相邻的两个时段里。逐 case
+    配对把两臂的两次运行压到相隔几十秒之内，服务端状态对两者几乎相同，还让 case
+    成为匹配块，可以用配对统计。
 
-    连续多条 case 因**浏览器起不来**（open_failed）失败时抛 EvalAborted 中止，
-    不把剩下的分臂跑完。与 run_eval.py 的区别是不把 llm_error 计入连击，理由见
-    _ABLATION_ABORT_PREFIXES。
+    同一对内谁先跑，按 (轮次 + case 序号) 的奇偶交替，避免"先跑的那一臂"稳定占到
+    或吃到位置效应（前缀缓存冷热、页面服务预热等）。
+
+    DS-W2 [W2-3] 的轮次语义不变：外层仍是轮次，先跑完所有 case 的第 1 轮再跑第 2
+    轮，同一轮内 case 间的环境差异最小。
+
+    连续 3 条 case 因浏览器起不来失败时抛 EvalAborted 中止；计数**跨两臂共用一个
+    streak**——那是与分臂无关的环境故障，见 _ABLATION_ABORT_PREFIXES。
     """
-    all_runs: list[list[CaseOutcome]] = []
+    all_runs: dict[str, list[list[CaseOutcome]]] = {arm.label: [] for arm in arms}
     infra_streak = InfraFailureStreak(prefixes=_ABLATION_ABORT_PREFIXES)
+    total_runs = run_count * len(cases) * len(arms)
+    finished = 0
     for run_idx in range(run_count):
-        outcomes: list[CaseOutcome] = []
-        for idx, case in enumerate(cases):
+        round_outcomes: dict[str, list[CaseOutcome]] = {arm.label: [] for arm in arms}
+        for case_idx, case in enumerate(cases):
             case_id = case.get("id", "?")
-            if run_count > 1:
+            ordered = arms if (run_idx + case_idx) % 2 == 0 else tuple(reversed(arms))
+            for arm in ordered:
                 logger.info(
                     "[%s] 第 %d/%d 轮，开始运行 case %s",
-                    label, run_idx + 1, run_count, case_id,
+                    arm.label, run_idx + 1, run_count, case_id,
                 )
-            else:
-                logger.info("[%s] 开始运行 case %s", label, case_id)
-            outcome = await run_one_case(case, config)
-            _log_group_case_completion(label, outcome)
-            outcomes.append(outcome)
-            infra_streak.record(outcome)
-            is_last = idx == len(cases) - 1
-            if config.case_delay > 0 and not is_last:
-                await asyncio.sleep(config.case_delay)
-        all_runs.append(outcomes)
+                outcome = await run_one_case(case, configs[arm.label])
+                _log_group_case_completion(arm.label, outcome)
+                round_outcomes[arm.label].append(outcome)
+                infra_streak.record(outcome)
+                finished += 1
+                delay = configs[arm.label].case_delay
+                if delay > 0 and finished < total_runs:
+                    await asyncio.sleep(delay)
+        for label, outcomes in round_outcomes.items():
+            all_runs[label].append(outcomes)
     return all_runs
 
 
@@ -738,7 +760,7 @@ def _validate_case_consistency(
     改成按 label 取分臂（而不是两个具名位置参数），是为了让这条校验不绑死在
     dom_only/vision 这对标签上；校验逻辑本身没有变化。
     """
-    # 取第一轮的 case ID 集作为基准（多轮间一致性在 _run_group 内由 cases 列表保证）
+    # 取第一轮的 case ID 集作为基准（多轮间一致性在 _run_arms_interleaved 内由 cases 列表保证）
     if not runs_by_label or any(not runs for runs in runs_by_label.values()):
         raise AblationConsistencyError("至少一个分组没有产出任何运行结果")
 
@@ -810,6 +832,11 @@ def render_ablation_summary(
     for label, fingerprint in (payload.get("prompt_fingerprints") or {}).items():
         lines.append(f"- `prompt_fingerprint[{label}]`: {fingerprint}")
     lines.append(f"- `run_count_per_group`: {payload.get('run_count_per_group')}")
+    # 延迟与成本能不能跨臂比，取决于两臂是怎么排的；只读 summary 的人也该看到。
+    lines.append(
+        f"- `execution_order`: "
+        f"{payload.get('execution_order') or 'sequential_by_arm（该字段引入前的 artifact）'}"
+    )
     lines.append("")
 
     # 对比表
@@ -1034,30 +1061,25 @@ async def main_async(
     runs_data: dict[str, list[list[CaseOutcome]]] = {}
 
     arms = _EXPERIMENTS[experiment]
-    for idx, arm in enumerate(arms):
-        group_config = _group_config(base_config, arm)
-        logger.info(
-            "=== 开始分臂 [%s] overrides=%s，共 %d 个 case，每臂运行 %d 次 ===",
-            arm.label, arm.overrides, len(cases), run_count,
-        )
-        try:
-            group_runs = await _run_group(cases, group_config, arm.label, run_count)
-        except EvalAborted as exc:
-            logger.error("[%s] %s", arm.label, exc)
-            logger.error("本次消融结果不可用，不会写出 artifact；请先修好运行环境再从头重跑")
-            sys.exit(1)
-        runs_data[arm.label] = group_runs
+    configs = {arm.label: _group_config(base_config, arm) for arm in arms}
+    logger.info(
+        "=== 开始消融 experiment=%s，两臂逐 case 配对交替；共 %d 个 case，每臂每 case 运行 %d 次 ===",
+        experiment, len(cases), run_count,
+    )
+    try:
+        runs_data = await _run_arms_interleaved(cases, arms, configs, run_count)
+    except EvalAborted as exc:
+        logger.error("%s", exc)
+        logger.error("本次消融结果不可用，不会写出 artifact；请先修好运行环境再从头重跑")
+        sys.exit(1)
+    for arm in arms:
         summaries[arm.label] = _group_summary(
-            group_runs, group_config, arm.label, included_set, excluded_set,
+            runs_data[arm.label], configs[arm.label], arm.label, included_set, excluded_set,
             arm_overrides=arm.overrides,
         )
         summaries[arm.label]["prompt_fingerprint"] = _compute_prompt_fingerprint(
             SAMPLING_PARAMS, arm,
         )
-
-        is_last_group = idx == len(arms) - 1
-        if base_config.case_delay > 0 and not is_last_group:
-            await asyncio.sleep(base_config.case_delay)
 
     # DS-W2 验证策略：各臂 case 集一致性验证
     _validate_case_consistency(
@@ -1097,6 +1119,7 @@ async def main_async(
         "prompt_fingerprints": prompt_fingerprints,
         "sampling_params": SAMPLING_PARAMS,
         "run_count_per_group": run_count,
+        "execution_order": _EXECUTION_ORDER,
         "suite": suite_arg,
         "case_ids": all_case_ids,
         "included_case_ids": included_case_ids,
