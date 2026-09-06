@@ -8,6 +8,19 @@ agent_tokens_per_run 等指标差异。
 - `planning`：Planner 与 ActionSelector 拆两次 LLM 调用 vs 合并成一次
   （`planning_mode`，实现见 agent/decider.py）。
 
+**vision 实验的预注册声明：假设是有方向的，指向 D5。** 2026-07-30 那次在 L01–L10
+上跑，全部位于 L1 层、两组都贴着天花板，得到的是关于 Vision 的零证据。重做的假设
+写在前面：Observer 会把遮挡层下的元素当成可点击元素上报（已知缺陷 D5），那正是
+"逻辑可见 vs 实际可交互"的视觉问题，因此——
+
+- 若 Vision 有用，收益应当**集中在遮挡类 case**（L18、L19、L40）上；
+- 若这几条仍然全挂，结论是"换模态解决不了 D5，瓶颈在 Observer 的可交互性判定"，
+  同样是可发布的结论。
+
+成本侧一并预注册：Vision 臂每步多发一张截图，token 与延迟都会显著上升。因此判据
+不是"总体成功率有没有提高"，而是**提高的部分是否落在预测的那几条 case 上**，以及
+每提高一分要多付多少 token。
+
 **两臂的执行方案（对所有实验生效）：逐 case 配对交替。** 同一条 case 的两臂运行
 相隔几十秒，先后顺序按奇偶配平；artifact 的 `execution_order` 字段记录它。这样
 分臂与时段不共线，case 同时成为匹配块。`ablation-20260905-planning` 早于这项改动，
