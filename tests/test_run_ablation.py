@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import secrets
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -151,6 +152,33 @@ async def test_consecutive_open_failures_still_abort_the_ablation(tmp_path):
                     exclude_from_avg=[],
                 )
     assert excinfo.value.code == 1
+
+
+async def test_summary_survives_an_arm_with_no_recorded_steps(tmp_path):
+    """某一臂一步都没记下时仍要写出 artifact，不能在最后一刻崩掉。
+
+    这条路径现在够得着：消融不再因连续 llm_error 中止，而 llm_error 可以发生在
+    第一步落盘之前——那样该臂的 step_success_rate 是 None。
+    """
+    artifact_dir = str(tmp_path / "ablation-no-steps")
+
+    async def _no_step_records(case, _config):
+        outcome = _make_outcome(case_id=case["id"], succeeded=True)
+        outcome.step_records = []
+        return outcome
+
+    with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, side_effect=_no_step_records):
+        with patch("eval.run_ablation._RESULTS_PATH", str(tmp_path / "ablation_results.json")):
+            await run_ablation.main_async(
+                suite_arg="local",
+                case_arg="L01,L02",
+                artifact_dir=artifact_dir,
+                run_count=1,
+                exclude_from_avg=[],
+            )
+
+    summary = Path(artifact_dir, "summary.md").read_text(encoding="utf-8")
+    assert "| step_success_rate | N/A | N/A | N/A |" in summary
 
 
 async def test_arms_run_interleaved_and_counterbalanced(tmp_path):

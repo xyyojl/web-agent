@@ -879,10 +879,21 @@ def render_ablation_summary(
         if dom.get("tokens_per_run") is not None and vis.get("tokens_per_run") is not None
         else "| agent_tokens_per_run | N/A | N/A | N/A |"
     )
+    def _pct_point_diff(dom_value, vision_value):
+        """百分点差；任一侧没有样本时整格 N/A。
+
+        不能把 "N/A" 丢进数字格式化——某一臂的运行全部在记下第一步之前就失败时
+        step_success_rate 为 None，那样会在跑完之后、写 artifact 之前抛
+        ValueError，整场实验的结果跟着丢掉。
+        """
+        if dom_value is None or vision_value is None:
+            return "N/A"
+        return f"{(vision_value - dom_value) * 100:+,.0f}%"
+
     lines.append(
         f"| step_success_rate | {_pct(dom['step_success_rate'])} | "
         f"{_pct(vis['step_success_rate'])} | "
-        f"{((vis['step_success_rate'] - dom['step_success_rate']) * 100) if dom['step_success_rate'] is not None and vis['step_success_rate'] is not None else 'N/A':+,.0f}% |"
+        f"{_pct_point_diff(dom['step_success_rate'], vis['step_success_rate'])} |"
     )
 
     for name, base_val, variant_val, delta in _latency_rows(dom_summary, vision_summary):
