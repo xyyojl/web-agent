@@ -209,7 +209,7 @@ uv run python eval/run_eval.py --level L3 --cases L17,L18,L19   # 两者是与�
 - `--cases` 的语义与 `eval/run_ablation.py` 的同名参数一致，两者共用 `eval_core.select_cases()` 的筛选实现。
 - 过滤后一条都没选中会直接以退出码 1 终止，不会跑空还写出一份报告。
 - 旧的 `--case`（单个 case）仍可用，但已废弃，会打印一条提示。
-- 连续 3 条 case 因基础设施故障（`open_failed:` / `llm_error:`）失败时直接中止跑批：不写 `eval_summary.md`、不写 artifact、退出码 1。这类故障通常是粘住的，继续跑只会把剩下的 case 白跑一遍；判据见 `eval/metrics_rollout.md`。
+- 连续 3 条 case 因基础设施故障（`open_failed:` / `llm_error:`）失败时直接中止跑批：不写 `eval_summary.md`、不写 artifact、退出码 1。这类故障通常是粘住的，继续跑只会把剩下的 case 白跑一遍；判据见[跑批手册](eval/runbook.md)。
 
 > ⚠️ 跑子集同样会覆盖 `eval/eval_summary.md`——它是固定路径的单份文件。子集报告不能当全量基线用；需要留存对比基线时请配合 `--artifact-dir`。
 
@@ -237,6 +237,8 @@ uv run python eval/run_eval.py --suite all \
 > ```
 >
 > `--suite public` 的目标页面是公网真实网站，不依赖此服务。
+
+一次完整跑批的开跑前检查、停机判据、服务端诊断探针与跑完之后的核对步骤，见[跑批手册](eval/runbook.md)。
 
 ### 5. 运行单元测试
 项目在 `tests/` 目录下提供了覆盖各分层纯逻辑与关键分支（配置解析、异常体系、Planner/Selector/Verifier/Executor 的字段校验与分发、重试骨架、Eval 指标计算等）的单元测试，全部基于 mock，不依赖真实浏览器或网络请求：
