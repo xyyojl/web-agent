@@ -268,6 +268,22 @@ async def test_trace_archived_with_mock(tmp_path):
 # ---------- 负向验证 ----------
 
 
+async def test_occupied_artifact_dir_fails_before_any_case_runs(tmp_path):
+    """目录被占要在开跑前就拒绝——写 artifact 是最后一步，撞上占用会白跑几小时。"""
+    artifact_dir = tmp_path / "eval-20260725"
+    artifact_dir.mkdir()
+    (artifact_dir / "summary.md").write_text("旧证据", encoding="utf-8")
+
+    with patch("eval.run_eval.run_one_case", new_callable=AsyncMock) as mock_run:
+        with patch("eval.run_eval._SUMMARY_PATH", str(tmp_path / "eval_summary.md")):
+            with pytest.raises(SystemExit) as excinfo:
+                await run_eval.main_async("local", artifact_dir=str(artifact_dir))
+
+    assert excinfo.value.code == 1
+    mock_run.assert_not_awaited()
+    assert (artifact_dir / "summary.md").read_text(encoding="utf-8") == "旧证据"
+
+
 async def test_artifact_dir_nonempty_fails(tmp_path):
     """负向验证: 对已存在且非空 artifact 目录再次运行，不得覆盖，必须失败。"""
     artifact_dir = str(tmp_path / "eval-20260725")

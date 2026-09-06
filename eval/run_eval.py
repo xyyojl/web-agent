@@ -55,6 +55,7 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     _SUITE_LABELS,
     _get_git_info,
     compute_metrics,
+    ensure_artifact_dir_available,
     load_cases,
     redact_outcome_failure_fields,
     render_failure_table,
@@ -293,6 +294,13 @@ async def main_async(
             "artifact directory must end with eval-YYYYMMDD (for example "
             "eval/artifacts/eval-20260725)"
         )
+    if artifact_dir:
+        # 开跑前就确认目录可用：写 artifact 是最后一步，撞上占用要几小时后才知道。
+        try:
+            ensure_artifact_dir_available(artifact_dir)
+        except ArtifactError as exc:
+            logger.error("%s", exc)
+            sys.exit(1)
     git_info = _get_git_info() if artifact_dir else None
     config = AgentConfig.from_env()
 

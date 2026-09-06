@@ -1589,6 +1589,19 @@ def _archive_case_traces(
                         shutil.copy2(src, dst)
 
 
+def ensure_artifact_dir_available(artifact_dir: str) -> None:
+    """目录已存在且非空时抛 ArtifactError（忽略 .gitkeep），不覆盖旧证据。
+
+    跑批脚本在**开跑之前**先调一次：写 artifact 是整场跑批的最后一步，只在那里
+    检查的话，撞上占用要等几个小时才知道，那几个小时的运行结果没有别的出口。
+    写入前仍然会再查一次——目录可能在跑批期间才被占上。
+    """
+    if os.path.isdir(artifact_dir):
+        existing = [name for name in os.listdir(artifact_dir) if name != ".gitkeep"]
+        if existing:
+            raise ArtifactError(f"artifact 目录已存在且非空，拒绝覆盖: {artifact_dir}")
+
+
 def write_artifact(
     artifact_dir: str,
     all_outcomes: dict[str, list[CaseOutcome]],
@@ -1615,13 +1628,7 @@ def write_artifact(
     # 转为绝对路径
     artifact_dir = os.path.abspath(artifact_dir)
 
-    # 覆盖保护：目录已存在且非空时拒绝（忽略 .gitkeep）
-    if os.path.exists(artifact_dir) and os.path.isdir(artifact_dir):
-        existing = [f for f in os.listdir(artifact_dir) if f != ".gitkeep"]
-        if existing:
-            raise ArtifactError(
-                f"artifact 目录已存在且非空，拒绝覆盖: {artifact_dir}"
-            )
+    ensure_artifact_dir_available(artifact_dir)
 
     # 收集 case_ids：多轮运行下同一条 case 会出现多次，这里按首次出现顺序
     # 去重。provenance 的 case_ids 回答的是"跑了哪些 case"，跑了几轮由

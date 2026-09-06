@@ -237,6 +237,42 @@ async def test_artifact_records_execution_order(tmp_path):
     assert payload["execution_order"] == "interleaved_by_case"
 
 
+async def test_occupied_artifact_dir_fails_before_any_case_runs(tmp_path):
+    """同 run_eval：几个小时的跑批不能等到最后一步才发现目录被占。"""
+    artifact_dir = tmp_path / "ablation-20260905-planning"
+    artifact_dir.mkdir()
+    (artifact_dir / "summary.md").write_text("旧证据", encoding="utf-8")
+
+    with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock) as mock_run:
+        with patch("eval.run_ablation._RESULTS_PATH", str(tmp_path / "ablation_results.json")):
+            with pytest.raises(SystemExit) as excinfo:
+                await run_ablation.main_async(
+                    suite_arg="local",
+                    case_arg="L01",
+                    artifact_dir=str(artifact_dir),
+                    run_count=1,
+                    exclude_from_avg=[],
+                )
+
+    assert excinfo.value.code == 1
+    mock_run.assert_not_awaited()
+
+
+@pytest.mark.parametrize("name", ["ablation-20260905", "ablation-20260905-planning"])
+def test_ablation_artifact_dir_name_accepted(name):
+    assert run_ablation._artifact_dir_argument(f"eval/artifacts/{name}").endswith(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["ablation-2026090", "ablation-20261301", "bad-name", "ablation-20260905-Planning"]
+)
+def test_ablation_artifact_dir_name_rejected(name):
+    import argparse
+
+    with pytest.raises(argparse.ArgumentTypeError):
+        run_ablation._artifact_dir_argument(f"eval/artifacts/{name}")
+
+
 async def test_artifact_generation_with_mock(tmp_path):
     """正向验证: mock outcomes + --artifact-dir → generates ablation_results.json + summary.md.
 

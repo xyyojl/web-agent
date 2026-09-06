@@ -82,6 +82,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from dotenv import load_dotenv
@@ -106,6 +107,7 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     _format_selector_mix,
     _get_git_info,
     aggregate_step_metrics,
+    ensure_artifact_dir_available,
     aggregate_token_cost,
     step_metrics_block,
     outcome_sensitive_values,
@@ -136,6 +138,10 @@ _ABLATION_ABORT_PREFIXES = ("open_failed:",)
 _EXECUTION_ORDER = "interleaved_by_case"
 
 _RESULTS_PATH = os.path.join(_PROJECT_ROOT, "eval", "ablation_results.json")
+
+# 消融 artifact 的目录名：ablation-YYYYMMDD，可再带一个实验名后缀
+# （同一天跑两个实验时靠它区分，例如 ablation-20260905-planning）。
+_ARTIFACT_DIR_NAME_RE = re.compile(r"^ablation-(\d{8})(?:-[a-z][a-z0-9_]*)?$")
 
 # DS-W2: ablation artifact 格式版本
 # 2: 分臂改为按实验注册（--experiment），prompt_fingerprint 改为逐臂计算，
@@ -1039,6 +1045,13 @@ async def main_async(
     experiment: str = _DEFAULT_EXPERIMENT,
     levels: list[str] | None = None,
 ) -> None:
+    if artifact_dir:
+        # 与 run_eval 同理：这场跑批要几个小时，目录被占的事必须现在就知道。
+        try:
+            ensure_artifact_dir_available(artifact_dir)
+        except ArtifactError as exc:
+            logger.error("%s", exc)
+            sys.exit(1)
     git_commit, git_dirty = _get_git_info() if artifact_dir else (None, False)
     case_ids = [c.strip() for c in case_arg.split(",") if c.strip()] if case_arg else None
     cases = _select_cases(suite_arg, case_ids, levels)
@@ -1171,6 +1184,24 @@ async def main_async(
             sys.exit(1)
 
 
+def _artifact_dir_argument(value: str) -> str:
+    """Argparse validator for the committed ablation artifact naming contract."""
+    name = os.path.basename(os.path.normpath(value))
+    match = _ARTIFACT_DIR_NAME_RE.fullmatch(name)
+    if match is not None:
+        try:
+            datetime.strptime(match.group(1), "%Y%m%d")
+        except ValueError:
+            match = None
+    if match is None:
+        raise argparse.ArgumentTypeError(
+            "artifact directory must be named ablation-YYYYMMDD or "
+            "ablation-YYYYMMDD-<experiment> (for example "
+            "eval/artifacts/ablation-20260905-planning)"
+        )
+    return value
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(description="A/B 消融实验（默认 DOM-only vs DOM+Vision）")
@@ -1202,7 +1233,9 @@ def main() -> None:
     parser.add_argument(
         "--artifact-dir",
         default=None,
-        help="指定 artifact 输出目录（相对路径），生成可提交的消融实验证据",
+        type=_artifact_dir_argument,
+        help="指定 artifact 输出目录（相对路径），生成可提交的消融实验证据；"
+             "目录名须形如 ablation-YYYYMMDD 或 ablation-YYYYMMDD-<experiment>",
     )
     parser.add_argument(
         "--run-count",
