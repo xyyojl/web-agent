@@ -544,7 +544,7 @@ def test_infra_failure_streak_only_counts_the_given_prefixes():
     for case_id in ("L01", "L02", "L03", "L04"):
         streak.record(_outcome(
             case=_case(id=case_id),
-            agent_result=_agent_result(fail_reason="llm_error: 连续失败 3 次", success=False),
+            agent_result=_agent_result(fail_reason="llm_unavailable: 连续失败 3 次", success=False),
             verify_success=False,
         ))
     assert streak.count == 0
@@ -571,6 +571,51 @@ def test_infra_failure_streak_message_is_redacted():
         streak.record(outcome)
 
     assert "s3cr3t" not in str(excinfo.value)
+
+
+def test_infra_error_rate_is_its_own_metric():
+    """"没测成的比例"自己就是一项读数，不该只作为成功率后面的括号注释存在。"""
+    ok = _outcome(agent_result=_agent_result(), verify_success=True)
+    infra = _outcome(
+        case=_case(id="L02"),
+        agent_result=_agent_result(fail_reason="llm_unavailable: 空响应", success=False),
+        verify_success=False,
+    )
+
+    metrics = compute_metrics([ok, infra])
+
+    assert metrics["task_success_rate"] == "1/1（基础设施故障 1 条未计分）"
+    # 分母是尝试过的运行数，与成功率的分母刻意不同
+    assert metrics["infra_error_rate"] == "1/2"
+
+
+def test_infra_prefixes_separate_unavailable_from_invalid_output():
+    """服务端没给出可用响应算环境故障；响应拿到了但内容不合法算能力问题，照常计分。
+
+    旧前缀 llm_error 仍按环境故障读——拆分之前两类混在一起，事后无法区分，
+    改判会把已发布 artifact 的数字悄悄改掉。
+    """
+    unavailable = _outcome(
+        agent_result=_agent_result(fail_reason="llm_unavailable: 连续 3 次空响应", success=False),
+        verify_success=False,
+    )
+    invalid = _outcome(
+        case=_case(id="L02"),
+        agent_result=_agent_result(fail_reason="llm_invalid_output: tool_use 解析失败", success=False),
+        verify_success=False,
+    )
+    legacy = _outcome(
+        case=_case(id="L03"),
+        agent_result=_agent_result(fail_reason="llm_error: 连续失败 3 次", success=False),
+        verify_success=False,
+    )
+
+    assert unavailable.is_infra_error is True
+    assert legacy.is_infra_error is True
+    assert invalid.is_infra_error is False
+    assert invalid.failure_kind == "任务失败"
+    # 只有"没测成"的那两条被摘出去，输出不合法的那条留在分母里
+    assert _task_success_counts([unavailable, invalid, legacy]) == (0, 1)
 
 
 def test_evidence_completeness_denominator_keeps_infra_errors():
@@ -862,7 +907,7 @@ def test_group_metrics_infra_errors_excluded_per_level():
     """基础设施故障的排除口径在每一层单独生效，且排除条数就地标出。"""
     outcomes = [
         _run("L01", "L1", "感知", True, 0),
-        _run("L13", "L3", "感知", False, 0, fail_reason="llm_error: 连续失败 3 次"),
+        _run("L13", "L3", "感知", False, 0, fail_reason="llm_unavailable: 连续失败 3 次"),
         _run("L18", "L3", "执行", False, 0),
     ]
     rows = {row["level"]: row for row in compute_group_metrics(outcomes, "level", ("L1", "L2", "L3"))}
@@ -1095,7 +1140,7 @@ def test_build_provenance_contains_all_required_fields():
     assert provenance["llm_timeout"] == config.llm_timeout
     assert provenance["llm_retry"] == config.llm_retry
     assert provenance["git_dirty"] is True
-    assert provenance["artifact_format_version"] == 3
+    assert provenance["artifact_format_version"] == 4
 
 
 def test_render_artifact_summary_includes_baselines_section():

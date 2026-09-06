@@ -148,7 +148,9 @@ _ARTIFACT_DIR_NAME_RE = re.compile(r"^ablation-(\d{8})(?:-[a-z][a-z0-9_]*)?$")
 #    runs[] 与 groups[] 补齐 token 用量（此前记为 null 的三个成本字段）。
 # 3: 新增 execution_order。没有该字段的 artifact 一律是两臂顺序跑的，
 #    版本号是"字段缺失"与"字段忘了写"之间唯一可判别的凭据。
-_ABLATION_ARTIFACT_FORMAT_VERSION = 3
+# 4: task_success_rate 的分母改为只含测成了的运行（与评测侧同口径），
+#    基础设施故障单列为 infra_error_rate；fail_reason 前缀随 agent 侧拆分。
+_ABLATION_ARTIFACT_FORMAT_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -422,8 +424,13 @@ def _group_summary(
     included_runs = [
         run for case in cases if not case["excluded"] for run in case["runs"]
     ]
-    total = len(included_runs)
-    success_count = sum(run["success"] for run in included_runs)
+    # 与评测侧同口径（eval_core._task_success_counts）：成功率只在**测成了的**运行
+    # 上算，基础设施故障既不算通过也不算失败，单独由 infra_error_rate 报出来。
+    # 此前这里把它们当失败计入分母，同一个数字在两份 artifact 里含义不同。
+    scored_runs = [run for run in included_runs if not run["is_infra_error"]]
+    total = len(scored_runs)
+    success_count = sum(run["success"] for run in scored_runs)
+    infra_error_count = len(included_runs) - len(scored_runs)
     completed_runs = [run for run in included_runs if run["steps"] is not None]
     avg_steps = (
         sum(run["steps"] for run in completed_runs) / len(completed_runs)
@@ -463,6 +470,9 @@ def _group_summary(
 
     metrics = {
         "task_success_rate": _fraction(success_count, total),
+        # 分母是**尝试过的**运行数，回答"有多大比例根本没测成"——它与上一行合起来
+        # 才是完整读数：某一臂靠大量基础设施故障"躲掉"难题时，这里会露出来。
+        "infra_error_rate": _fraction(infra_error_count, len(included_runs)),
         "step_success_rate": _percent(step_success_count, step_total),
         "avg_steps": f"{avg_steps:.1f}" if avg_steps is not None else "N/A",
         "recovery_rate": _fraction(recovery_success_count, len(recovery_runs)),

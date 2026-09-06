@@ -145,6 +145,27 @@ async def test_call_with_retry_retries_on_llm_output_retry(mock_client):
     assert result == "good"
 
 
+async def test_exhausted_output_retries_are_marked_as_parse_stage(mock_client):
+    """响应拿到了但内容不可用时，stage 必须是 parse——评测口径靠它区分环境故障与能力问题。"""
+    mock_client.messages.create = AsyncMock(return_value=_make_message("whatever"))
+    config = AgentConfig(llm_retry=2)
+    llm = LLMClient(config)
+
+    def _always_unusable(_message):
+        raise LLMOutputRetry("response.content 为空或未找到 tool_use block")
+
+    with patch("asyncio.sleep", new=AsyncMock()):
+        with pytest.raises(LLMError) as exc_info:
+            await llm.call_with_retry(
+                caller_name="MyCaller",
+                parse_response=_always_unusable,
+                model="claude-sonnet-4-6",
+                max_tokens=10,
+                messages=[],
+            )
+    assert exc_info.value.stage == "parse"
+
+
 async def test_call_with_retry_exhausts_and_raises_llm_error(mock_client):
     mock_client.messages.create = AsyncMock(side_effect=_api_error())
     config = AgentConfig(llm_retry=2)

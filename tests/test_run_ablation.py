@@ -114,7 +114,7 @@ async def test_consecutive_llm_errors_do_not_abort_the_ablation(tmp_path):
         return _make_outcome(
             case_id=case.get("id", "?"),
             succeeded=False,
-            fail_reason="llm_error: MergedDecider LLM 请求连续失败 3 次: tool_use 解析失败",
+            fail_reason="llm_invalid_output: MergedDecider LLM 请求连续失败 3 次: tool_use 解析失败",
         )
 
     with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock, side_effect=_always_llm_error):
@@ -152,6 +152,42 @@ async def test_consecutive_open_failures_still_abort_the_ablation(tmp_path):
                     exclude_from_avg=[],
                 )
     assert excinfo.value.code == 1
+
+
+async def test_occupied_artifact_dir_fails_before_any_case_runs(tmp_path):
+    """同 run_eval：几个小时的跑批不能等到最后一步才发现目录被占。"""
+    artifact_dir = tmp_path / "ablation-20260905-planning"
+    artifact_dir.mkdir()
+    (artifact_dir / "summary.md").write_text("旧证据", encoding="utf-8")
+
+    with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock) as mock_run:
+        with patch("eval.run_ablation._RESULTS_PATH", str(tmp_path / "ablation_results.json")):
+            with pytest.raises(SystemExit) as excinfo:
+                await run_ablation.main_async(
+                    suite_arg="local",
+                    case_arg="L01",
+                    artifact_dir=str(artifact_dir),
+                    run_count=1,
+                    exclude_from_avg=[],
+                )
+
+    assert excinfo.value.code == 1
+    mock_run.assert_not_awaited()
+
+
+@pytest.mark.parametrize("name", ["ablation-20260905", "ablation-20260905-planning"])
+def test_ablation_artifact_dir_name_accepted(name):
+    assert run_ablation._artifact_dir_argument(f"eval/artifacts/{name}").endswith(name)
+
+
+@pytest.mark.parametrize(
+    "name", ["ablation-2026090", "ablation-20261301", "bad-name", "ablation-20260905-Planning"]
+)
+def test_ablation_artifact_dir_name_rejected(name):
+    import argparse
+
+    with pytest.raises(argparse.ArgumentTypeError):
+        run_ablation._artifact_dir_argument(f"eval/artifacts/{name}")
 
 
 async def test_summary_survives_an_arm_with_no_recorded_steps(tmp_path):
@@ -237,42 +273,6 @@ async def test_artifact_records_execution_order(tmp_path):
     assert payload["execution_order"] == "interleaved_by_case"
 
 
-async def test_occupied_artifact_dir_fails_before_any_case_runs(tmp_path):
-    """同 run_eval：几个小时的跑批不能等到最后一步才发现目录被占。"""
-    artifact_dir = tmp_path / "ablation-20260905-planning"
-    artifact_dir.mkdir()
-    (artifact_dir / "summary.md").write_text("旧证据", encoding="utf-8")
-
-    with patch("eval.run_ablation.run_one_case", new_callable=AsyncMock) as mock_run:
-        with patch("eval.run_ablation._RESULTS_PATH", str(tmp_path / "ablation_results.json")):
-            with pytest.raises(SystemExit) as excinfo:
-                await run_ablation.main_async(
-                    suite_arg="local",
-                    case_arg="L01",
-                    artifact_dir=str(artifact_dir),
-                    run_count=1,
-                    exclude_from_avg=[],
-                )
-
-    assert excinfo.value.code == 1
-    mock_run.assert_not_awaited()
-
-
-@pytest.mark.parametrize("name", ["ablation-20260905", "ablation-20260905-planning"])
-def test_ablation_artifact_dir_name_accepted(name):
-    assert run_ablation._artifact_dir_argument(f"eval/artifacts/{name}").endswith(name)
-
-
-@pytest.mark.parametrize(
-    "name", ["ablation-2026090", "ablation-20261301", "bad-name", "ablation-20260905-Planning"]
-)
-def test_ablation_artifact_dir_name_rejected(name):
-    import argparse
-
-    with pytest.raises(argparse.ArgumentTypeError):
-        run_ablation._artifact_dir_argument(f"eval/artifacts/{name}")
-
-
 async def test_artifact_generation_with_mock(tmp_path):
     """正向验证: mock outcomes + --artifact-dir → generates ablation_results.json + summary.md.
 
@@ -314,8 +314,8 @@ async def test_artifact_generation_with_mock(tmp_path):
     assert payload["git_commit"] == "start-sha"
     assert payload["git_dirty"] is False
 
-    # 验证 artifact_format_version（3：在 2 的基础上新增 execution_order）
-    assert payload["artifact_format_version"] == 3
+    # 验证 artifact_format_version（4：在 3 的基础上统一成功率分母 + 单列故障率）
+    assert payload["artifact_format_version"] == 4
 
     # 验证 included_case_ids 恰为 local suite 中除 L11 以外的全部 case
     included = payload["included_case_ids"]
@@ -504,6 +504,29 @@ async def test_run_count_gt_1_produces_runs_array(tmp_path):
     assert dom_group["total"] == 9
 
 
+def test_infra_runs_leave_the_success_denominator_and_get_their_own_row():
+    """与评测侧同口径：没测成的运行不算失败，单独由 infra_error_rate 报出来。
+
+    此前消融把它们当失败计入分母，于是同一个 task_success_rate 在评测 artifact
+    和消融 artifact 里含义不同——2026-09-05 那次合并臂 21 条基础设施故障就是这样
+    被读成"能力差"的。
+    """
+    ok_run = _make_outcome(case_id="L01", succeeded=True, steps=2)
+    ok_run.step_records = [{"success": True}]
+    infra_run = _make_outcome(
+        case_id="L01", succeeded=False, steps=1,
+        fail_reason="llm_unavailable: 连续 3 次空响应",
+    )
+    infra_run.step_records = []
+
+    group = run_ablation._group_summary(
+        [[ok_run], [infra_run]], AgentConfig(), "split", {"L01"}, set(),
+    )
+
+    assert group["metrics"]["task_success_rate"] == "1/1"
+    assert group["metrics"]["infra_error_rate"] == "1/2"
+
+
 def test_group_metrics_are_recomputable_from_per_run_step_counts():
     """Contract: group 的全部指标必须由持久化 runs[] 独立重算。"""
     first = _make_outcome(case_id="L01", succeeded=True, steps=2)
@@ -530,6 +553,7 @@ def test_group_metrics_are_recomputable_from_per_run_step_counts():
     assert group["step_success_rate"] == 3 / 5
     assert group["metrics"] == {
         "task_success_rate": "1/2",
+        "infra_error_rate": "0/2",
         "step_success_rate": "60%",
         "avg_steps": "2.5",
         "recovery_rate": "1/2",

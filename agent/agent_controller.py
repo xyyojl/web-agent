@@ -571,12 +571,15 @@ class AgentController:
                     )
                 except LLMError as exc:
                     logger.warning("任务在第 %d 步 LLM 调用失败，终止: %s", step, exc)
+                    # 分成两个前缀：服务端没给出可用响应（环境故障，评测口径里不计分）
+                    # 与响应拿到了但内容不合法（模型输出质量，属于能力，照常计分）。
+                    prefix = "llm_invalid_output" if exc.stage == "parse" else "llm_unavailable"
                     return self._finalize(
                         task=task,
                         success=False,
                         output=None,
                         steps=step + 1,
-                        fail_reason=f"llm_error: {exc.message}",
+                        fail_reason=f"{prefix}: {exc.message}",
                     )
                 except Exception as exc:  # 编排层最后一道兜底，绝不能崩溃
                     logger.warning("任务在第 %d 步发生未预期异常，终止（异常详情不写入日志）", step)

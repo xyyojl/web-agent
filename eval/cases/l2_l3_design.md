@@ -336,7 +336,7 @@ L26 的题面是「依次完成 6 步：……」，字面上正是本节禁止�
 - `recovery_rate` 此前长期是 `0/0`；L18/L19（遮挡点击失败）、L23（禁用按钮点击失败）会稳定产生真实的失败步骤，让这个指标第一次有分母。
 - `eval/run_ablation.py` 的 `_DEFAULT_EXCLUDE_FROM_AVG` 已同步登记 L25、L26：safety_block case 的步数在拦截点被截断，混进 `avg_steps` 会让消融结论失真。**今后新增任何 `verify_mode=safety_block` 的 case，都必须同步登记到那个列表。**
 - 本地套件从 11 条增加到 40 条，`--suite local` 的整体耗时显著上升；其中 L18/L19/L23 各含至少一次 45 秒量级的点击超时，属于设计上的固有开销。
-- 新增 `_INFRA_ERROR_PREFIXES`（`open_failed:` / `llm_error:`）：这类失败反映的是外网可达性与 LLM 服务端可用性，不进 `task_success_rate` 的分子分母，排除条数显式标在指标值后面。刻意不含 `runner_crash`——那是评测框架自身的缺陷，必须暴露出来修掉。
+- 新增 `_INFRA_ERROR_PREFIXES`（`open_failed:` / `llm_error:`，2026-09-06 起 `llm_error` 拆成 `llm_unavailable:` 与 `llm_invalid_output:`，只有前者留在这个口径里）：这类失败反映的是外网可达性与 LLM 服务端可用性，不进 `task_success_rate` 的分子分母，排除条数显式标在指标值后面。刻意不含 `runner_crash`——那是评测框架自身的缺陷，必须暴露出来修掉。
 - 新增 `is_output_constraint_violation` / `failure_kind`：`exact` 模式下基准值是实际输出真子串时，报告标注为「输出约束违规」。**判定不变，仍计为失败**，标注只改归因。
 - `recovery_rate` 的分母实际由 L18/L19（遮挡点击超时）与 L23（禁用按钮点击超时）提供。设计时曾预期第 14 组的 disabled 前置链也会贡献分母，实测从未兑现——agent 稳定地先做可用的操作，从不去点不可用的按钮（该组已退役）。
 

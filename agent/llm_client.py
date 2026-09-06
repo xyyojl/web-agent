@@ -163,8 +163,11 @@ class LLMClient:
             "%s LLM 请求连续失败 %d 次，放弃重试: %s",
             caller_name, max_attempts, last_exc_desc,
         )
+        # stage 区分"服务端没给出可用响应"与"响应拿到了但内容不可用"：前者是环境
+        # 故障，后者是模型输出质量，评测口径对两者的处置不同（见 eval_core 的
+        # _INFRA_ERROR_PREFIXES）。此前这里无条件写 "request"，把后者也算成了环境故障。
         raise LLMError(
             f"{caller_name} LLM 请求连续失败 {max_attempts} 次: {last_exc_desc}",
-            stage="request",
+            stage="parse" if isinstance(last_exc, LLMOutputRetry) else "request",
             retry_count=max_attempts,
         )

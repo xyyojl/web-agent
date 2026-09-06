@@ -66,7 +66,9 @@ uv run python eval/run_ablation.py --suite local --experiment planning --level L
 - **超时告警密度。** `LLM 调用失败（第 N/3 次尝试）: Request timed out` 这类 WARNING 若出现在**超过三分之一**的 case 上就停。参考：2026-08-30 那次 L01–L04 每条都有 1–2 次，L01–L17 累计 38 次。
 - **连续基础设施故障（自动）。** 连续 **3 条** case 失败时跑批脚本直接中止：不写报告、不写 artifact、退出码非零。参考：2026-09-04 那次 Chromium 连续起不来，L06 之后 27 条 case 每条空跑 15 秒才失败。
 
-  **两个跑批器算的东西不一样**：`run_eval.py` 算 `open_failed:` 与 `llm_error:`；`run_ablation.py` **只算 `open_failed:`**。消融里某一臂特有的 `llm_error` 是被测变量的效应而不是环境故障——2026-09-05 那次 merged 臂 26% 的运行以 `llm_error` 结束、split 臂只有 5%，若把它计入连击，变量臂几乎必然被中止，实验永远跑不完。
+  **两个跑批器算的东西不一样**：`run_eval.py` 算 `open_failed:` 与 `llm_unavailable:`；`run_ablation.py` **只算 `open_failed:`**。消融里某一臂特有的 LLM 故障是被测变量的效应而不是环境故障——2026-09-05 那次 merged 臂 26% 的运行以 LLM 故障结束、split 臂只有 5%，若把它计入连击，变量臂几乎必然被中止，实验永远跑不完。
+
+  **前缀的含义**：`llm_unavailable:` 是服务端没给出可用响应（超时、HTTP 错误、空 content），算环境故障；`llm_invalid_output:` 是响应拿到了但内容不合法（tool_use 解析失败、空 plan），那是模型输出质量，**照常计分**。`llm_error:` 是这两者拆分之前的旧前缀，只出现在 2026-09-06 之前的 artifact 里。
 
 停下来之后用下面的探针判断服务端恢复没有，恢复了**从头重跑**——不要接着跑，半段健康半段降级的数据在延迟和成本上没法用。浏览器侧的对应动作是清掉残留进程（`pkill -f chrome-headless-shell`），再连开三次 headless chromium 确认能起来。
 
@@ -183,6 +185,7 @@ grep -n "eval-2026\|ablation-2026" README.md
 
 能用的话，受端点抖动约束，只能这样读：
 
+- **成功率与故障率一起读。** `task_success_rate` 的分母只含测成了的运行，`infra_error_rate` 报「有多大比例根本没测成」。只看前者，一个靠大量基础设施故障躲掉难题的分臂会显得更强。
 - **绝对值不要单独引用。** 「整轮 p50 是 X 秒」对读者没有意义，换个时段就是另一个数。
 - **只有同一批数据内的比较成立**，且前提是两臂真的交替跑。`run_ablation.py` 现在逐 case 配对交替、先后按奇偶配平，抖动因此摊到双方；`ablation-20260905-planning` 早于这项改动（`provenance` 里没有 `execution_order`），那一份的延迟对比不成立。
 - **两臂排除的运行数差得多时，延迟也不能比。** 被排除的往往正是最慢的那些（每次失败都含 3 次重试），存活偏差直接打在分位数上。

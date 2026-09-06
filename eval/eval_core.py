@@ -48,7 +48,11 @@ logger = logging.getLogger(__name__)
 #    与 token 用量（agent 侧随 agent_result.llm_usage，评测侧为顶层的
 #    verify_llm_usage），使新增指标同样脱离 traces/ 可复算；provenance 补记
 #    llm_timeout / llm_retry。
-_ARTIFACT_FORMAT_VERSION = 3
+# 4: fail_reason 把原来的 llm_error 拆成 llm_unavailable（服务端没给出可用响应，
+#    计入基础设施故障）与 llm_invalid_output（响应拿到了但内容不合法，照常计分）；
+#    指标表新增 infra_error_rate。v3 及更早的记录只有混在一起的 llm_error，
+#    事后无法拆分，因此读数按当时的口径保留。
+_ARTIFACT_FORMAT_VERSION = 4
 
 # suite 标签和指标顺序——run_eval.py 的 eval_summary.md 渲染和
 # eval_core.py 的 artifact summary 渲染共用，避免两处分别定义导致漂移。
@@ -58,6 +62,7 @@ _SUITE_LABELS = {"local": "本地任务", "public": "公开网页"}
 # "存在才渲染"处理，不能假定这里的每个键都在 metrics 字典里。
 _METRIC_ORDER = (
     "task_success_rate",
+    "infra_error_rate",
     "stable_pass_rate",
     "step_success_rate",
     "avg_steps",
@@ -116,13 +121,21 @@ def split_level_curve_scope(
 #
 # 引入这条口径的直接原因：2026-08-13 那次运行里 P02 因 arxiv.org
 # net::ERR_TIMED_OUT 而 open_failed、L13 因 ActionSelector 连续 3 次拿到空
-# response.content 而 llm_error。两条都不是"题太难"，但它们把总体成功率从
+# response.content。两条都不是"题太难"，但它们把总体成功率从
 # 86.8% 压到了 82.5%——看起来题变难了，其实只是那一刻网络和模型服务更不稳。
 # 难度评估必须对这种噪声免疫，否则同一套题在不同时段会得出不同的分层结论。
 #
 # 刻意不包含 runner_crash：那是评测框架自身的缺陷，必须暴露出来修掉，
 # 而不是当作可以容忍的环境噪声排除掉。
-_INFRA_ERROR_PREFIXES = ("open_failed:", "llm_error:")
+#
+# 同样刻意不包含 llm_invalid_output：响应拿到了、但模型给不出合法的 tool_use
+# 或空 plan，那是能力问题不是环境问题，豁免它等于把"模型吐不出合法动作"从
+# 成功率里洗掉。2026-09-05 的消融里合并臂正是靠这类失败与拆分臂拉开差距的。
+#
+# "llm_error:" 是拆分之前的旧前缀，保留在这里只为让**既有 artifact 的读数不变**：
+# 那时两类失败混在一个前缀下，事后无法区分，改判会把已发布的数字悄悄改掉。
+# 拆分之后的运行不会再产出这个前缀。
+_INFRA_ERROR_PREFIXES = ("open_failed:", "llm_unavailable:", "llm_error:")
 
 
 class ArtifactError(Exception):
@@ -1169,6 +1182,9 @@ def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
     infra_error_count = _infra_error_count(outcomes)
     if infra_error_count:
         task_success_rate += f"（基础设施故障 {infra_error_count} 条未计分）"
+    # 单列成一行：被排除掉多少不该只作为上一行的括号注释存在，它自己就是一项读数
+    # ——某一批运行"没测成"的比例本身就是环境质量的度量。分母是尝试过的运行数。
+    infra_error_rate = _format_fraction(infra_error_count, len(outcomes))
 
     # 2. step_success_rate：跨所有 case 汇总每一步 ToolResult.success 的占比
     step_success_count, step_total = _step_success_counts(outcomes)
@@ -1219,6 +1235,7 @@ def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
 
     metrics = {
         "task_success_rate": task_success_rate,
+        "infra_error_rate": infra_error_rate,
         "step_success_rate": step_success_rate,
         "avg_steps": avg_steps,
         "recovery_rate": recovery_rate,

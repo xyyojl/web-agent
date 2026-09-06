@@ -26,7 +26,7 @@ from agent.agent_controller import (
     _unwrap_extract_data,
 )
 from agent.config import AgentConfig
-from agent.exceptions import SafetyError
+from agent.exceptions import SafetyError, LLMError
 from agent.types import ConfirmedStepFact, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
 
 # _append_history 是 AgentController 的静态方法，不是模块级函数
@@ -112,6 +112,28 @@ async def test_extract_blocked_before_cache(tmp_path, caplog):
     ]}
     assert payload not in raw_trace
     assert payload not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("stage", "expected_prefix"),
+    [("request", "llm_unavailable:"), ("parse", "llm_invalid_output:")],
+)
+async def test_llm_failure_prefix_follows_the_error_stage(tmp_path, stage, expected_prefix):
+    """服务端没给出可用响应与模型输出不合法，要落到两个不同的 fail_reason 前缀上。
+
+    评测口径据此区分「没测成」（不计分）与「测成了但模型给不出合法动作」（计分）。
+    """
+    obs = _injection_obs("普通页面", status="clean")
+    controller = _ready_run_controller(tmp_path, [obs])
+    controller.planner.plan = AsyncMock(
+        side_effect=LLMError("MyCaller LLM 请求连续失败 3 次: 空响应", stage=stage, retry_count=3)
+    )
+
+    result = await controller.run("读取页面", obs["url"])
+
+    assert result["success"] is False
+    assert result["fail_reason"] is not None
+    assert result["fail_reason"].startswith(expected_prefix)
 
 
 async def test_run_reports_blocked_extract(tmp_path):
