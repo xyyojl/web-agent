@@ -27,7 +27,7 @@ from agent.action_selector import (
     _format_observation,
 )
 from agent.config import AgentConfig
-from agent.llm_client import LLMClient, LLMOutputRetry
+from agent.llm_client import LLMClient, LLMEmptyResponse, LLMOutputRetry
 from agent.llm_usage import CALLER_MERGED_DECIDER
 from agent.planner import WebPlanner, _contains_selector_syntax
 from agent.prompts import (
@@ -103,7 +103,7 @@ class MergedDecider:
         def _parse(message: Message) -> tuple[str, LLMAction]:
             tool_use = _extract_tool_use(message)
             if tool_use is None:
-                raise LLMOutputRetry("response.content 为空或未找到 tool_use block")
+                raise LLMEmptyResponse("response.content 为空或未找到 tool_use block")
             try:
                 action = _build_llm_action(tool_use)
             except (ValueError, TypeError, KeyError) as exc:

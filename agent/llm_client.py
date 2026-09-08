@@ -61,6 +61,16 @@ class LLMOutputRetry(Exception):
     """
 
 
+class LLMEmptyResponse(LLMOutputRetry):
+    """服务端返回了 200，但响应里没有可用内容（空 content / 没有 tool_use block）。
+
+    与 LLMOutputRetry 共用重试路径，**归因不同**：这是端点没给出东西，不是模型
+    给了非法内容。评测口径据此区分「没测成」与「模型给不出合法动作」（见
+    eval/eval_core.py 的 _INFRA_ERROR_PREFIXES）。2026-09-08 那次全量跑批里 3 条
+    重试耗尽的失败全部是这一类，却因为都走 LLMOutputRetry 而被判成了输出非法。
+    """
+
+
 class LLMClient:
     """封装"客户端懒加载 + 统一重试策略"，供各推理/决策/校验层复用。
 
@@ -150,8 +160,10 @@ class LLMClient:
             except LLMOutputRetry as exc:
                 last_exc = exc
                 logger.warning(
-                    "%s 输出不可用（第 %d/%d 次尝试）: %s%s",
-                    caller_name, attempt + 1, max_attempts, exc,
+                    "%s %s（第 %d/%d 次尝试）: %s%s",
+                    caller_name,
+                    "服务端未返回可用内容" if isinstance(exc, LLMEmptyResponse) else "输出不可用",
+                    attempt + 1, max_attempts, exc,
                     "，即将重试" if will_retry else "，已达重试上限",
                 )
                 if will_retry:
@@ -165,9 +177,13 @@ class LLMClient:
         )
         # stage 区分"服务端没给出可用响应"与"响应拿到了但内容不可用"：前者是环境
         # 故障，后者是模型输出质量，评测口径对两者的处置不同（见 eval_core 的
-        # _INFRA_ERROR_PREFIXES）。此前这里无条件写 "request"，把后者也算成了环境故障。
+        # _INFRA_ERROR_PREFIXES）。空响应虽然也从 parse_response 抛出，但归因在
+        # 服务端，因此按 LLMEmptyResponse 单独判别，不能只看是不是 LLMOutputRetry。
+        invalid_output = isinstance(last_exc, LLMOutputRetry) and not isinstance(
+            last_exc, LLMEmptyResponse
+        )
         raise LLMError(
             f"{caller_name} LLM 请求连续失败 {max_attempts} 次: {last_exc_desc}",
-            stage="parse" if isinstance(last_exc, LLMOutputRetry) else "request",
+            stage="parse" if invalid_output else "request",
             retry_count=max_attempts,
         )

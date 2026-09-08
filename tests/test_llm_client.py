@@ -13,7 +13,7 @@ from anthropic.types import Message, TextBlock, Usage
 
 from agent.config import AgentConfig
 from agent.exceptions import LLMError
-from agent.llm_client import LLMClient, LLMOutputRetry
+from agent.llm_client import LLMClient, LLMEmptyResponse, LLMOutputRetry
 
 
 def _make_message(text: str = "ok") -> Message:
@@ -143,6 +143,30 @@ async def test_call_with_retry_retries_on_llm_output_retry(mock_client):
             messages=[],
         )
     assert result == "good"
+
+
+async def test_exhausted_empty_responses_are_marked_as_request_stage(mock_client):
+    """空响应虽然从 parse_response 抛出，归因仍在服务端——stage 必须是 request。
+
+    2026-09-08 的全量跑批踩过这个：3 条重试耗尽的失败全是"response.content 为空"，
+    却因为都走 LLMOutputRetry 而被判成了模型输出非法，于是进了成功率的分母。
+    """
+    mock_client.messages.create = AsyncMock(return_value=_make_message("whatever"))
+    llm = LLMClient(AgentConfig(llm_retry=2))
+
+    def _always_empty(_message):
+        raise LLMEmptyResponse("response.content 为空或未找到 tool_use block")
+
+    with patch("asyncio.sleep", new=AsyncMock()):
+        with pytest.raises(LLMError) as exc_info:
+            await llm.call_with_retry(
+                caller_name="MyCaller",
+                parse_response=_always_empty,
+                model="claude-sonnet-4-6",
+                max_tokens=10,
+                messages=[],
+            )
+    assert exc_info.value.stage == "request"
 
 
 async def test_exhausted_output_retries_are_marked_as_parse_stage(mock_client):

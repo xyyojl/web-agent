@@ -19,7 +19,7 @@ from anthropic.types import (
 )
 
 from agent.config import AgentConfig
-from agent.llm_client import LLMClient, LLMOutputRetry
+from agent.llm_client import LLMClient, LLMEmptyResponse, LLMOutputRetry
 from agent.prompts import SELECTOR_SYSTEM, SELECTOR_TOOLS, format_untrusted_page_content
 from agent.types import ContentSafetyAssessment, LLMAction, ObserveResult
 from agent.vision import build_vision_user_content
@@ -176,7 +176,7 @@ class ActionSelector:
         def _parse_action(message: Message) -> LLMAction:
             tool_use = _extract_tool_use(message)
             if tool_use is None:
-                raise LLMOutputRetry("response.content 为空或未找到 tool_use block")
+                raise LLMEmptyResponse("response.content 为空或未找到 tool_use block")
             try:
                 return _build_llm_action(tool_use)
             except (ValueError, TypeError, KeyError) as exc:

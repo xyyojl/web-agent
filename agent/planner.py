@@ -9,7 +9,7 @@ from typing import cast
 from anthropic.types import Message, MessageParam, TextBlock
 
 from agent.config import AgentConfig
-from agent.llm_client import LLMClient, LLMOutputRetry
+from agent.llm_client import LLMClient, LLMEmptyResponse, LLMOutputRetry
 from agent.prompts import PLANNER_SYSTEM, PLANNER_USER_TMPL, format_untrusted_page_content
 from agent.types import ContentSafetyAssessment, ObserveResult
 from agent.vision import build_vision_user_content
@@ -84,7 +84,7 @@ class WebPlanner:
             plan_text = "".join(text_parts).strip()
 
             if not plan_text:
-                raise LLMOutputRetry("LLM 返回了空的 plan 文本")
+                raise LLMEmptyResponse("LLM 返回了空的 plan 文本")
 
             if _contains_selector_syntax(plan_text):
                 # 不硬性拦截：记录 warning 供人工核查/后续加固 Prompt 约束，

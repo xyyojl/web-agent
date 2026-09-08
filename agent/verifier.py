@@ -17,7 +17,7 @@ from genson import SchemaBuilder
 
 from agent.config import AgentConfig
 from agent.exceptions import LLMError
-from agent.llm_client import LLMClient, LLMOutputRetry
+from agent.llm_client import LLMClient, LLMEmptyResponse, LLMOutputRetry
 from agent.prompts import JUDGE_SYSTEM
 from agent.types import AgentResult, EvalCase, VerifyResult
 
@@ -410,7 +410,7 @@ class Verifier:
                     "LLM Judge 返回内容为空，stop_reason=%s，content=%s",
                     message.stop_reason, block_types,
                 )
-                raise LLMOutputRetry("LLM Judge 多次重试后仍返回空内容")
+                raise LLMEmptyResponse("LLM Judge 多次重试后仍返回空内容")
 
             cleaned = raw_text
             if cleaned.startswith("```"):
