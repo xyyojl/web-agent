@@ -280,6 +280,25 @@ def outcome_sensitive_values(outcome: CaseOutcome) -> set[str]:
     return values
 
 
+def share_sensitive_values_across_runs(outcomes: list[CaseOutcome]) -> None:
+    """把同一条 case 各轮登记到的敏感输入合并回每一轮，再落盘。
+
+    脱敏依据是"这一轮实际写进页面的值"，于是在写到那个字段之前就失败的运行，
+    任务文本里的字面量不会被替换——2026-09-08 那份 artifact 里 L23 的邮箱正是
+    这样在 run2 明文出现，而同一条 case 的 run0/run1 是 [REDACTED]，两相对照
+    就能还原。敏感值属于 case 而不属于某一轮，因此按 case 取并集后回填。
+
+    只作用于落盘前的 outcome 集合；跑批过程中的日志行早于后续轮次，仍可能带着
+    尚未被任何一轮登记过的字面量。
+    """
+    by_case: dict[str, set[str]] = {}
+    for outcome in outcomes:
+        case_id = outcome.case.get("id", "?")
+        by_case.setdefault(case_id, set()).update(outcome.sensitive_values)
+    for outcome in outcomes:
+        outcome.sensitive_values.update(by_case[outcome.case.get("id", "?")])
+
+
 def redact_outcome_failure_fields(outcome: CaseOutcome) -> tuple[str, str]:
     """返回可安全持久化的失败任务与失败原因，保留普通文本。"""
     sensitive_values = outcome_sensitive_values(outcome)

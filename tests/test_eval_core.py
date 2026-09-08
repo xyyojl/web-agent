@@ -44,6 +44,8 @@ from eval.eval_core import (
     split_level_curve_scope,
     compute_raw_metrics,
     load_cases,
+    redact_outcome_failure_fields,
+    share_sensitive_values_across_runs,
     outcome_sensitive_values,
     select_cases,
     render_artifact_summary,
@@ -571,6 +573,30 @@ def test_infra_failure_streak_message_is_redacted():
         streak.record(outcome)
 
     assert "s3cr3t" not in str(excinfo.value)
+
+
+def test_sensitive_values_are_shared_across_runs_of_the_same_case():
+    """某一轮登记过的输入值，同一条 case 的其它轮次也要按敏感值脱敏。
+
+    2026-09-08 的 artifact 里 L23 的邮箱在两轮是 [REDACTED]、在提前失败的那一轮
+    是明文——同一条 case 的两份记录一对照就还原了。
+    """
+    case = _case(id="L23", task="「邮箱」填 webagent-eval@example.com")
+    typed = _outcome(case=case, agent_result=_agent_result(task=case["task"]), verify_success=True)
+    typed.sensitive_values.add("webagent-eval@example.com")
+    failed_early = _outcome(
+        case=case,
+        agent_result=_agent_result(task=case["task"], fail_reason="llm_unavailable: 空响应", success=False),
+        verify_success=False,
+    )
+    assert "webagent-eval@example.com" in redact_outcome_failure_fields(failed_early)[0]
+
+    share_sensitive_values_across_runs([typed, failed_early])
+
+    for outcome in (typed, failed_early):
+        safe_task, _ = redact_outcome_failure_fields(outcome)
+        assert "webagent-eval@example.com" not in safe_task
+        assert "[REDACTED" in safe_task
 
 
 def test_infra_error_rate_is_its_own_metric():

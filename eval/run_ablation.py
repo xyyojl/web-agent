@@ -127,6 +127,7 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     redact_outcome_failure_fields,
     run_one_case,
     select_cases,
+    share_sensitive_values_across_runs,
 )
 from agent.types import EvalCase
 from agent.prompts import (
@@ -1148,6 +1149,10 @@ async def main_async(
         logger.error("%s", exc)
         logger.error("本次消融结果不可用，不会写出 artifact；请先修好运行环境再从头重跑")
         sys.exit(1)
+    # 落盘前按 case 合并敏感输入：跨臂、跨轮同属一条 case 的输入值是同一批。
+    share_sensitive_values_across_runs(
+        [outcome for runs in runs_data.values() for round_ in runs for outcome in round_]
+    )
     for arm in arms:
         summaries[arm.label] = _group_summary(
             runs_data[arm.label], configs[arm.label], arm.label, included_set, excluded_set,

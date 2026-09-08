@@ -58,6 +58,7 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     ensure_artifact_dir_available,
     load_cases,
     redact_outcome_failure_fields,
+    share_sensitive_values_across_runs,
     render_failure_table,
     render_group_tables,
     resolve_suites,
@@ -351,6 +352,9 @@ async def main_async(
         if not outcomes:
             logger.warning("suite=%s 没有可运行的 case，已跳过该 suite 的汇总", suite)
             continue
+        # 同一条 case 各轮登记的敏感输入在落盘前合并：早早失败的那一轮没登记过的值
+        # 不该以明文形式留在 artifact 里，而它在别的轮次已经被识别为输入值。
+        share_sensitive_values_across_runs(outcomes)
         all_outcomes[suite] = outcomes
         suite_metrics[suite] = compute_metrics(outcomes)
 
