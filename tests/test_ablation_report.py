@@ -18,8 +18,11 @@ _ARTIFACT_LINK = re.compile(r"\[[^]]+]\(([^)]+/ablation_results[.]json)\)")
 # 否则报告里提一句「L3 层」就会被当成不存在的 case ID 而误报。
 _CASE_ID = re.compile(r"\bL\d{2,}\b")
 _CASE_ID_RANGE = re.compile(r"\b(L)(\d+)\s*[-–]\s*(L)(\d+)\b")
+# 差异列有两种写法：原始计数差（两臂分母相同的旧报告）与百分点差（分母可以不同时
+# 唯一说得通的写法）。两种都校验，但校验的算式不同。
 _TASK_SUCCESS_ROW = re.compile(
-    r"^\| task_success_rate \| (\d+)/(\d+)（[0-9.]+%） \| (\d+)/(\d+)（[0-9.]+%） \| ([+-]\d+) \|$",
+    r"^\| task_success_rate \| (\d+)/(\d+)（[0-9.]+%） \| (\d+)/(\d+)（[0-9.]+%） \|"
+    r" ([+-]\d+)( 个百分点)? \|$",
     re.MULTILINE,
 )
 _AVG_STEPS_ROW = re.compile(
@@ -170,14 +173,19 @@ def test_every_report_is_pinned_to_its_artifact(report_path):
     assert len(labels) == 2, "本契约只覆盖两臂实验"
     counts = []
     for label in labels:
-        runs = _included_runs(payload, label)
+        # 分母只含测成了的运行，与 artifact 的 task_success_rate 同口径；
+        # 早于该字段的 artifact（0730）里没有 is_infra_error，等价于全部计分。
+        runs = [r for r in _included_runs(payload, label) if not r.get("is_infra_error")]
         counts.append((sum(run["success"] for run in runs), len(runs)))
     match = _TASK_SUCCESS_ROW.search(report)
     assert match is not None, f"{report_path.name} 缺少可校验的 task_success_rate 行"
-    (a, b, c, d, diff) = match.groups()
+    (a, b, c, d, diff, percentage_points) = match.groups()
     assert (int(a), int(b)) == counts[0], f"{report_path.name} 的基线臂成功率与 artifact 不一致"
     assert (int(c), int(d)) == counts[1], f"{report_path.name} 的变量臂成功率与 artifact 不一致"
-    assert int(diff) == counts[1][0] - counts[0][0]
+    if percentage_points:
+        assert int(diff) == round((int(c) / int(d) - int(a) / int(b)) * 100)
+    else:
+        assert int(diff) == counts[1][0] - counts[0][0]
 
 
 @pytest.mark.parametrize("report_path", _ALL_REPORTS, ids=lambda p: p.name)
