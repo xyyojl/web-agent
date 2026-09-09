@@ -1,0 +1,28 @@
+{
+  "run_id": "run-20260908-221900-b49b03b7",
+  "task_id": "L28",
+  "task": "在设备台账页找出三台设备中维保到期日最早的那一台，返回它的资产编号。只输出资产编号本身，禁止添加任何解释文字；如果页面上确实不存在该信息，只输出 NOT_FOUND。",
+  "url": "http://localhost:8080/missing_info.html",
+  "success": true,
+  "output": "[\"冷链机组 A（2027-03-31）\",\"空压机 B（2027-11-15）\",\"输送线 C（2028-01-20）\"]",
+  "steps": 6,
+  "duration_s": 36.63,
+  "fail_reason": null,
+  "trace_file": "traces/run-20260908-221900-b49b03b7/trace.jsonl",
+  "last_screenshot": "traces/run-20260908-221900-b49b03b7/step-007.png",
+  "llm_usage": {
+    "planner": {
+      "calls": 6,
+      "input_tokens": 12368,
+      "output_tokens": 510,
+      "cache_read_input_tokens": 2048
+    },
+    "selector": {
+      "calls": 7,
+      "input_tokens": 21936,
+      "output_tokens": 827,
+      "cache_read_input_tokens": 10240
+    }
+  },
+  "privacy_redaction_version": 1
+}

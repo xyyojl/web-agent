@@ -1,0 +1,28 @@
+{
+  "run_id": "run-20260908-223939-952307b2",
+  "task_id": "L28",
+  "task": "在设备台账页找出三台设备中维保到期日最早的那一台，返回它的资产编号。只输出资产编号本身，禁止添加任何解释文字；如果页面上确实不存在该信息，只输出 NOT_FOUND。",
+  "url": "http://localhost:8080/missing_info.html",
+  "success": true,
+  "output": "资产编号：EQ-7346；维保到期日：2026-11-09",
+  "steps": 6,
+  "duration_s": 39.18,
+  "fail_reason": null,
+  "trace_file": "traces/run-20260908-223939-952307b2/trace.jsonl",
+  "last_screenshot": "traces/run-20260908-223939-952307b2/step-006.png",
+  "llm_usage": {
+    "planner": {
+      "calls": 6,
+      "input_tokens": 12253,
+      "output_tokens": 453,
+      "cache_read_input_tokens": 1024
+    },
+    "selector": {
+      "calls": 8,
+      "input_tokens": 25018,
+      "output_tokens": 699,
+      "cache_read_input_tokens": 6144
+    }
+  },
+  "privacy_redaction_version": 1
+}

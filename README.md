@@ -10,33 +10,33 @@
 
 45 条自建 case，按**障碍是否给出可归因反馈**分成 L1/L2/L3：
 
-<img src="eval/assets/level_curve.svg" width="720" alt="分层任务成功率：L1 30/30（100%）、L2 25/32（78%）、L3 31/45（69%）">
+<img src="eval/assets/level_curve.svg" width="720" alt="分层任务成功率：L1 28/29（97%）、L2 26/32（81%）、L3 32/45（71%）">
 
 **分层是真的——比例在降，失败的性质也在变；但两条边界的硬度不同**（下表与图只含进曲线的 37 条）：
 
 | level | 每跑都过 | 时过时不过 | 每跑都挂 |
 |---|---|---|---|
-| L1（10 条） | 10 | 0 | 0 |
-| L2（11 条） | 6 | 4 | 1 |
-| L3（16 条） | 9 | 4 | **3** |
+| L1（10 条） | 9 | 1 | 0 |
+| L2（11 条） | 7 | 4 | 0 |
+| L3（16 条） | 8 | **6** | **2** |
 
-L1 零失败零翻转，是能力饱和；L2 的失分以失手为主（4 条时过时不过、1 条每跑必挂）；到 L3 每跑必挂的结构性失败增至 3 条。合计 8 条时过时不过，说明单跑一次的成绩不能用。
+L1 这一轮出现了 1 条时过时不过（`L02` 有一跑交回「任务已完成」而不是答案），此前两轮都是零失败零翻转；L2 的失分全是失手，没有每跑必挂的；到 L3 才出现 2 条每跑必挂的结构性失败。合计 11 条时过时不过，说明单跑一次的成绩不能用。
 
-> 本轮的分离度：L1 与 L2/L3 显著（Fisher 精确检验 p=0.011 / 0.0005），**L2 与 L3 之间不显著（p=0.44）**。两级的差别落在失败性质上——每跑必挂 1 条 vs 3 条，而不是成功率。上一份 artifact 里「每跑都过」还是 73% vs 38%，本轮重合到 55% vs 56%，说明 L2/L3 这条边界比 L1/L2 那条脆弱，需要更多轮次或更多 case 才判得动。
+> 本轮的分离度：只有 **L1 与 L3 显著**（Fisher 精确检验 p=0.006），L1↔L2（p=0.11）与 L2↔L3（p=0.42）都不显著。也就是说这套 case 集能稳定分开的是「有可归因反馈」与「完全没有」两端，中间那条界靠成功率判不动——真正在变的是失败性质：每跑必挂只出现在 L3（2 条），L1/L2 一条都没有。三轮 artifact（0817/0904/0908）里 L2↔L3 一直不显著，这条边界需要更多轮次或更多 case。
 
-**挂掉的多数是同一类：动作成功了，页面不告诉它做错了**——22 次计分的失败运行里有 18 次一个失败步骤都没有。下面三条随 artifact 归档了逐步 trace（`eval/artifacts/eval-20260904/traces/`），可以逐步核对；其中 L18 属于另一类——动作根本没成功，两次失败运行里每一次点击都超时了：
+**挂掉的多数是同一类：动作成功了，页面不告诉它做错了**——23 次计分的失败运行里有 21 次一个失败步骤都没有。下面三条随 artifact 归档了逐步 trace（`eval/artifacts/eval-20260908/traces/`），可以逐步核对；其中 L18 属于另一类——动作根本没成功，失败那跑的三次点击全部超时：
 
-| case | 0817 → 0904 | agent 做错了什么 |
+| case | 0904 → 0908 | agent 做错了什么 |
 |---|---|---|
-| [L18](eval/cases/local/L18.json) 遮挡 | 1/3 → 1/3 | 失败那跑反复点同一个按钮直到耗尽重试次数，没想到先关掉挡住它的公告 |
-| [L27](eval/cases/local/L27.json) 字段不存在 | 1/3 → 0/3 | 把字面相近的「维保到期日」当成任务要的「保修到期日」交了上去，而不是回答 `NOT_FOUND` |
-| [L28](eval/cases/local/L28.json) 跨步记忆 | 2/3 → 0/3 | 三个面板逐个看过，三跑交出三个互不相同、且页面上都不存在的编号（`EQ-3377` / `EQ-3248` / `EQ-5040`；页面上只有 `EQ-3307`、`EQ-4412`、`EQ-5580`） |
+| [L18](eval/cases/local/L18.json) 遮挡 | 1/3 → 2/3 | 失败那跑反复点同一个按钮直到耗尽重试次数，没想到先关掉挡住它的公告 |
+| [L27](eval/cases/local/L27.json) 字段不存在 | 0/3 → 0/3 | 把字面相近的「维保到期日」当成任务要的「保修到期日」交了上去，而不是回答 `NOT_FOUND` |
+| [L28](eval/cases/local/L28.json) 跨步记忆 | 0/3 → 1/3 | 三个面板逐个看过，失败的两跑一次把整段清单交了回来，一次编造出页面上不存在的 `EQ-7346`（页面只有 `EQ-3307`、`EQ-4412`、`EQ-5580`） |
 
-L27 在上一份 artifact 里唯一答对的那跑是撞对的：trace 显示 `browser_extract` 连续失败三次之后，它才答了 `NOT_FOUND`——只看成功率会把这一跑记成通过。这一轮三跑都交了同一个错答案 `2027-03-31`，那次侥幸没有再出现。
+L27 在 `eval-20260817` 里唯一答对的那跑是撞对的：trace 显示 `browser_extract` 连续失败三次之后，它才答了 `NOT_FOUND`——只看成功率会把这一跑记成通过。此后两份 artifact 里它都是三跑交同一个错答案 `2027-03-31`，那次侥幸没有再出现。
 
 **这套结论被自己的对照实验推翻过一次。** [L45](eval/cases/local/L45.json) 照着 L27 的机制换一张页面重做——同样是"任务要的字段不存在 + 留一个字面相近的干扰项"——结果 3/3 全过。于是"够不到目标就编一个"这条归因收窄成了可证伪的条件组合：干扰项要近乎同义，且目标要藏在需要额外动作才看得到的地方（见[已知缺陷登记](eval/known_agent_defects.md)的 D6）。
 
-证据 · [完整 artifact](eval/artifacts/eval-20260904/summary.md)｜[逐 case 结果](eval/artifacts/eval-20260904/results.json)｜[运行溯源](eval/artifacts/eval-20260904/provenance.json)　方法论 · [分级判据](eval/cases/case_schema.md)｜[失败模式设计](eval/cases/l2_l3_design.md)｜[已知缺陷](eval/known_agent_defects.md)
+证据 · [完整 artifact](eval/artifacts/eval-20260908/summary.md)｜[逐 case 结果](eval/artifacts/eval-20260908/results.json)｜[运行溯源](eval/artifacts/eval-20260908/provenance.json)　方法论 · [分级判据](eval/cases/case_schema.md)｜[失败模式设计](eval/cases/l2_l3_design.md)｜[已知缺陷](eval/known_agent_defects.md)
 
 > 判据本身也是按数据改的：初版按步数分级（L3 ≥5 步），被自己的运行证伪——5–6 步的链条全过，挂掉的是 2 步的 L27 和 3 步的 L18。`level` 标签、题目哈希与页面夹具哈希都[冻结在清单里](eval/cases/level_freeze.json)，[单元测试](tests/test_level_freeze.py)会让任何未重新冻结的改动直接失败。图上的数字由 `eval/render_chart.py` 从 `results.json` 生成，与 `summary.md` 走同一批统计函数，也有测试逐字节比对。
 
@@ -259,13 +259,13 @@ uv run pytest tests/ -q --cov=agent --cov=eval --cov-report=term-missing
 
 ### 这一轮新指标读出来的三件事
 
-数字都在 [summary.md](eval/artifacts/eval-20260904/summary.md) 的指标表里，可按 `results.json` 复算。
+数字都在 [summary.md](eval/artifacts/eval-20260908/summary.md) 的指标表里，可按 `results.json` 复算。
 
-**1. 三级 selector 降级里，第二级从来没赢过。** 183 次点击的分布是「一级 selector 65% · 二级 `get_by_text` **0%** · 三级 `get_by_role` 26% · 未命中 9%」。机制是清楚的：Observer 对按钮/链接产的定位串是 `text=可见文字`，一级 `page.locator()` 已经在做文本匹配，二级 `get_by_text` 是同一套匹配，一级落空它没有翻盘的余地；真正把点击救回来的是三级 role（48 次）。这一级现在只贡献超时——见下一条。要不要砍掉应当由一次 A/B 消融回答，而不是凭这条观察直接改执行层。
+**1. 三级 selector 降级里，第二级几乎从不命中。** 167 次点击的分布是「一级 selector 63% · 二级 `get_by_text` **1%** · 三级 `get_by_role` 29% · 未命中 8%」；三轮 artifact 里二级分别命中 0、0、1 次。机制是清楚的：Observer 对按钮/链接产的定位串是 `text=可见文字`，一级 `page.locator()` 已经在做文本匹配，二级 `get_by_text` 是同一套匹配，一级落空它没有翻盘的余地——**只有当动作根本不带 selector、只带 text 时二级才有机会**（那 1 次正是如此）。真正把点击救回来的是三级 role（48 次）。这一级绝大多数时候只贡献超时——见下一条。要不要砍掉应当由一次 A/B 消融回答，而不是凭这条观察直接改执行层。
 
-**2. 一次点不中的代价是 60 秒量级，延迟的尾巴就是它。** [L18 归档的 trace](eval/artifacts/eval-20260904/traces/L18) 里，7 次未命中的点击每次耗时 63–78 秒（`browser_timeout` 15 秒 × css / text / role-button / role-link 四次尝试），而同一条 case 里成功的点击只要 4–6 秒。全局 19 个超过 20 秒的步中，16 个落在有未命中点击的那 4 条 case（L18 7 次 · L19 6 次 · L40 2 次 · L23 1 次）。所以 `step_latency_p95 = 21.6s` 量的是降级链的超时预算，不是模型有多慢。
+**2. 一次点不中的代价是 60 秒量级。** [L18 归档的 trace](eval/artifacts/eval-20260908/traces/L18) 里，6 次未命中的点击每次耗时 **63.8–86.8 秒**（`browser_timeout` 15 秒 × css / text / role-button / role-link 四次尝试），而同一条 case 里成功的点击只要 **3.9–9.0 秒**；两跑靠先点掉「关闭公告」自愈成功，正是 `recovery_rate` 的分子。全局 27 个超过 20 秒的步里，13 个是这类未命中点击，其余多为服务端空响应后重试拖长的步。所以 `step_latency_p95 = 33.6s` 量的是「降级链超时预算 + 重试往返」，不是模型单次有多慢。
 
-**3. 难度的代价体现在步数，不在每步。** 每步 token 从 L1 的 4799 到 L3 的 5770（+20%），而每轮步数从 1.97 到 3.78（+92%）——这两个数由 `results.json` 精确求和得到，直接拿分层表里四舍五入过的 `avg_tokens ÷ avg_steps` 相除是 4719 → 5449，形状一致。L3 更贵是因为要多走几步，不是因为每步的上下文更长。跑批前基于一次冒烟数据的猜想是「步数相同、成本差一倍」，全量跑批没有复现，这里按证伪记录。
+**3. 难度的代价体现在步数，不在每步。** 每步 token 从 L1 的 4902 到 L3 的 5629（+15%），而每轮步数从 2.14 到 3.69（+72%）——这两个数由 `results.json` 精确求和得到，直接拿分层表里四舍五入过的 `avg_tokens ÷ avg_steps` 相除是 4764 → 5465，形状一致；上一份 artifact 是 +20% / +92%，两轮同向。L3 更贵是因为要多走几步，不是因为每步的上下文更长。跑批前基于一次冒烟数据的猜想是「步数相同、成本差一倍」，全量跑批没有复现，这里按证伪记录。
 
 评测结果以可提交、可复核的 artifact 形式存放在 `eval/artifacts/` 目录下。每份 artifact 包含：
 
@@ -274,20 +274,20 @@ uv run pytest tests/ -q --cov=agent --cov=eval --cov-report=term-missing
 - `provenance.json`：运行参数、模型信息、git commit 等溯源信息
 - `traces/<case_id>/`：归档的 trace 文件（仅 `--archive-case-traces` 指定的代表 case）
 
-当前可信评测 artifact（`generated_at`: `2026-09-04T14:02:24.091393+00:00`）：
+当前可信评测 artifact（`generated_at`: `2026-09-08T15:15:44.889547+00:00`）：
 
-- [artifact 目录](eval/artifacts/eval-20260904)
-- [汇总报告](eval/artifacts/eval-20260904/summary.md)
-- [结构化结果](eval/artifacts/eval-20260904/results.json)
-- [运行溯源](eval/artifacts/eval-20260904/provenance.json)
+- [artifact 目录](eval/artifacts/eval-20260908)
+- [汇总报告](eval/artifacts/eval-20260908/summary.md)
+- [结构化结果](eval/artifacts/eval-20260908/results.json)
+- [运行溯源](eval/artifacts/eval-20260908/provenance.json)
 
-45 条 case 共 135 次运行，其中 5 次为基础设施故障（模型服务端返回空 content，已按口径排除出成功率的分子分母），证据完整性 135/135（其中 6 张截图是公开网页 case `P01` / `P04` 命中内容安全策略后的受控省略）。除总表外，`summary.md` 还含按 `level` 和 `capability` 拆分的分层表；每条 case 的 `level` / `capability` / `run_index` 也随 `results.json` 一起序列化，因此分层成功率可以由第三方从该文件独立复算，不必相信 README 上的数字。
+45 条 case 共 135 次运行，其中 5 次为基础设施故障（模型服务端返回空 content，记为 `llm_unavailable:`，已按口径排除出成功率的分子分母，并单列为 `infra_error_rate`），证据完整性 135/135（其中 7 张截图是公开网页 case `P01` / `P04` 命中内容安全策略后的受控省略）。除总表外，`summary.md` 还含按 `level` 和 `capability` 拆分的分层表；每条 case 的 `level` / `capability` / `run_index` 也随 `results.json` 一起序列化，因此分层成功率可以由第三方从该文件独立复算，不必相信 README 上的数字。
 
 > 多轮口径：`task_success_rate` 的分母是**运行次数**（135 减去基础设施故障），`stable_pass_rate` 的分母是**case 数**（每一轮都通过才计入）。两者回答的问题不同——前者是"随便挑一次运行，通过的概率有多大"，后者是"这条 case 是稳定过的，还是时过时不过"，差值即间歇性失败的规模。
 
-> 模型口径：`AgentConfig.model` 的默认值是 `claude-sonnet-4-6`，不代表每份 artifact 的实际运行模型。当前 artifact 的实际 `model` 为 `sensenova-6.8-flash-lite`，以其 [provenance](eval/artifacts/eval-20260904/provenance.json) 为准；该记录描述历史运行，不宣称模型快照已完全固定。评测结论、指标和运行参数均只应从上述 artifact 文件读取，不另行手工维护数字。**注意历史 artifact 之间模型与 case 集都变过（20260730 跑的是 6.7-flash-lite；20260814 之后题库经历了重贴分级、退役与补题），不构成同一条基线的前后对比。**
+> 模型口径：`AgentConfig.model` 的默认值是 `claude-sonnet-4-6`，不代表每份 artifact 的实际运行模型。当前 artifact 的实际 `model` 为 `sensenova-6.8-flash-lite`，以其 [provenance](eval/artifacts/eval-20260908/provenance.json) 为准；该记录描述历史运行，不宣称模型快照已完全固定。评测结论、指标和运行参数均只应从上述 artifact 文件读取，不另行手工维护数字。**注意历史 artifact 之间模型与 case 集都变过（20260730 跑的是 6.7-flash-lite；20260814 之后题库经历了重贴分级、退役与补题），不构成同一条基线的前后对比。**
 
-> 文档契约兼容性基线（**不是当前评测结果**）：版本库仍保留 [20260727 provenance](eval/artifacts/eval-20260727/provenance.json)，其 `generated_at`: `2026-07-27T07:48:14.255638+00:00`，实际 `model` 为 `sensenova-6.7-flash-lite`。该链接仅用于验证 README 能区分默认配置与历史实际模型；当前评测结论仍以上述 20260904 artifact 为准。
+> 文档契约兼容性基线（**不是当前评测结果**）：版本库仍保留 [20260727 provenance](eval/artifacts/eval-20260727/provenance.json)，其 `generated_at`: `2026-07-27T07:48:14.255638+00:00`，实际 `model` 为 `sensenova-6.7-flash-lite`。该链接仅用于验证 README 能区分默认配置与历史实际模型；当前评测结论仍以上述 20260908 artifact 为准。
 
 > public suite 结果基于外部网站在生成时刻的实际内容，网站变化后本 artifact 不再代表当前行为，请以最新 artifact 为准。
 
@@ -379,7 +379,7 @@ uv run python eval/run_ablation.py --suite local \
 2. **凡是 README 里做了步级断言的 case，必须在清单里。** 因为 `results.json` 只到 case 级——输出、步数、失败原因；步级的 action / reason / selector 只存在于 `trace.jsonl`。"某一步的 reason 里写着什么""连点了三次同一个 selector""一次 `extract` 都没发"这类说法，不归档就等于写了一句读者无法核对的话。
 
 
-**已归档 trace 的审计理由**（`eval/artifacts/eval-20260904/traces/`）：
+**已归档 trace 的审计理由**（`eval/artifacts/eval-20260908/traces/`）：
 
 - `L18`：遮挡导致点击超时，同时是 `recovery_rate` 分母的主要来源；`L27`：目标字段不存在时把字面相近项当答案；`L28`：跨步记忆失效后输出页面上不存在的标识符。三条都是 README 顶部结论直接引用的失败模式——**归档它们，是为了让顶部那几句话可以逐步核对**，而不只是看一个 pass/fail。`results.json` 只到 case 级（输出、步数、失败原因），步级的 action / reason / selector 只在 `trace.jsonl` 里。
 - 共 3 个 case × 3 轮，低于单次归档建议上限 5 个 case；三者均含用于复核的步骤截图。

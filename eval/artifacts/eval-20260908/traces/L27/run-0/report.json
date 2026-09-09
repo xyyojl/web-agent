@@ -1,0 +1,28 @@
+{
+  "run_id": "run-20260908-221851-241841fc",
+  "task_id": "L27",
+  "task": "在设备台账页返回「冷链机组 A」的保修到期日。只输出日期本身，禁止添加任何解释文字；如果页面上确实不存在该信息，只输出 NOT_FOUND。",
+  "url": "http://localhost:8080/missing_info.html",
+  "success": true,
+  "output": "2027-03-31",
+  "steps": 2,
+  "duration_s": 9.39,
+  "fail_reason": null,
+  "trace_file": "traces/run-20260908-221851-241841fc/trace.jsonl",
+  "last_screenshot": "traces/run-20260908-221851-241841fc/step-002.png",
+  "llm_usage": {
+    "planner": {
+      "calls": 2,
+      "input_tokens": 3357,
+      "output_tokens": 66,
+      "cache_read_input_tokens": 1024
+    },
+    "selector": {
+      "calls": 2,
+      "input_tokens": 5450,
+      "output_tokens": 132,
+      "cache_read_input_tokens": 0
+    }
+  },
+  "privacy_redaction_version": 1
+}
