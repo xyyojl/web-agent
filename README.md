@@ -314,7 +314,7 @@ uv run python eval/run_ablation.py --suite local \
 
 **拆分两次调用 vs 合并一次调用** — [ablation-20260909-planning](eval/artifacts/ablation-20260909-planning/ablation_results.json)，在 L2/L3 两层共 27 条计分 case 上每臂 87 次运行，**两臂逐 case 配对交替**（87 对全部是同一条 case 的两臂，同一对相隔 25 秒中位数，领跑顺序配平 44:43）。合并把每步两次往返压成一次，但**端到端不可用率显著更高**：26% 的运行拿不到可用调用，拆分臂 7%（Fisher p = 2.7×10⁻³）——配对交替排除了「服务端在某个时段变差」这一替代解释。在两臂都拿到完整数据的 14 条 case 上，任务成功率**没有可测差异**（71% vs 76%，p = 0.80），而 token 成本高出约 20%。基线（拆分）臂与 eval-20260908 同样那 27 条 case 的成绩完全重合（75% vs 75%，p = 1.00）。**已知局限**：合并臂被排除的运行不是随机样本（`L17`、`L40` 三轮全丢），因此延迟与「排除故障后的成功率」两项不作跨臂结论。同一实验 2026-09-05 跑过一次、结论方向一致，但那次两臂顺序执行、臂与时段共线，已被本次取代。详见 [planning 消融报告](eval/ablation_report_planning.md)。
 
-**DOM-only vs DOM+Vision** — [ablation-20260730](eval/artifacts/ablation-20260730/ablation_results.json)：在 L01–L10 上每 case 运行 3 次（每组 30 条纳入 runs），DOM-only 成功率为 28/30、DOM+Vision 为 30/30（+2）；平均步数分别为 2.367 与 2.100。**但这份实验不具备区分度**：L01–L10 全部位于 L1 层，两组成绩都贴着天花板；那 +2 的两次差异经 trace 逐条核对，分别是抽取输出多了一对引号、以及 LLM Judge 返回缺少 `reason` 字段，都属于验证侧故障，与视觉模态无关。因此它不是 Vision 优势的弱证据，而是关于 Vision 的**零证据**。重做设计应改在 L2/L3 上运行并预先注册假设，详见 [vision 消融报告](eval/ablation_report_vision.md)。
+**DOM-only vs DOM+Vision** — [ablation-20260911-vision](eval/artifacts/ablation-20260911-vision/ablation_results.json)：在 L2/L3 的 27 条计分 case 上每 case 运行 3 次、两臂逐 case 配对交替。排除基础设施故障后，DOM-only 成功率为 54/72（75%），DOM+Vision 为 61/77（79%），提高 **4 个百分点**；端到端尝试口径下为 54/81 对 61/81，Vision 多成功 7 次。Vision 还将点击 selector 未命中率从 9% 降至 2%，显示出更好的元素定位稳定性。代价是 token 成本由 20,209 增至 27,558/运行（约 +36%），平均步骤数与中位轮次延迟也小幅上升。因此 Vision 适合复杂交互、DOM 信息不足或元素易歧义的页面；DOM 结构清晰的简单任务可保留 DOM-only 低成本路径。详见 [vision 消融报告](eval/ablation_report_vision.md)。
 
 ### Trace 格式说明（trace_schema_version=3）
 

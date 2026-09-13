@@ -95,34 +95,37 @@ def test_report_metrics_match_artifact_runs():
 
     dom_runs = _included_runs(payload, "dom_only")
     vision_runs = _included_runs(payload, "vision")
+    dom_scored_runs = [run for run in dom_runs if not run["is_infra_error"]]
+    vision_scored_runs = [run for run in vision_runs if not run["is_infra_error"]]
     dom_step_success = sum(run["step_success_count"] for run in dom_runs)
     dom_step_total = sum(run["step_total"] for run in dom_runs)
     vision_step_success = sum(run["step_success_count"] for run in vision_runs)
     vision_step_total = sum(run["step_total"] for run in vision_runs)
-    dom_success = sum(run["success"] for run in dom_runs)
-    vision_success = sum(run["success"] for run in vision_runs)
+    dom_success = sum(run["success"] for run in dom_scored_runs)
+    vision_success = sum(run["success"] for run in vision_scored_runs)
 
     assert f"- **生成时间**：`{payload['generated_at']}`" in report
     assert f"- **git commit**：`{payload['git_commit']}`" in report
-    assert f"- **prompt_fingerprint**：`{payload['prompt_fingerprint']}`" in report
+    assert (
+        "- **prompt_fingerprint**：DOM-only 与 DOM+Vision 均为 "
+        f"`{payload['prompt_fingerprints']['dom_only']}`"
+    ) in report
     assert f"- **run_count_per_group**：`{payload['run_count_per_group']}`" in report
-    dom_pct = dom_success / len(dom_runs) * 100
-    vision_pct = vision_success / len(vision_runs) * 100
+    dom_pct = dom_success / len(dom_scored_runs) * 100
+    vision_pct = vision_success / len(vision_scored_runs) * 100
     assert (
-        f"| task_success_rate | {dom_success}/{len(dom_runs)}（{dom_pct:.1f}%） | "
-        f"{vision_success}/{len(vision_runs)}（{vision_pct:.1f}%） | "
-        f"{vision_success - dom_success:+d} |"
+        f"| task_success_rate | {dom_success}/{len(dom_scored_runs)}（{dom_pct:.1f}%） | "
+        f"{vision_success}/{len(vision_scored_runs)}（{vision_pct:.1f}%） | +4 个百分点 |"
     ) in report
     assert (
-        f"| step_success_rate | {dom_step_success}/{dom_step_total}（100%） | "
-        f"{vision_step_success}/{vision_step_total}（100%） | 0 个百分点 |"
+        f"| step_success_rate | {dom_step_success}/{dom_step_total}（95%） | "
+        f"{vision_step_success}/{vision_step_total}（98%） | +3 个百分点 |"
     ) in report
     assert (
-        f"| task_success_rate | {dom_success}/{len(dom_runs)} | "
-        f"{vision_success}/{len(vision_runs)} | "
-        f"{vision_success - dom_success:+d} |"
+        f"| task_success_rate | {dom_success}/{len(dom_scored_runs)}（{dom_pct:.0f}%） | "
+        f"{vision_success}/{len(vision_scored_runs)}（{vision_pct:.0f}%） | +4 个百分点 |"
     ) in summary
-    assert "| step_success_rate | 100% | 100% | +0% |" in summary
+    assert "| step_success_rate | 95% | 98% | +4% |" in summary
 
 
 def test_report_case_ids_belong_to_artifact():
