@@ -1,13 +1,13 @@
 # 跑批手册：全量评测与消融
 
-常驻文档，记一次跑批要做的检查、判据与后处理。**口径的权威定义在代码里**——`eval/eval_core.py` 的 `_selector_bucket()` / `step_metrics_block()` / `percentile()` / `aggregate_step_metrics()` / `aggregate_token_cost()`，以及 `agent/llm_usage.py` 的模块 docstring。本文只写代码注释与 README 里都没有的操作性内容。
+本文记录评测与消融的运行命令、停机判据和归档复核步骤。指标实现见 `eval/eval_core.py` 和 `agent/llm_usage.py`。[评测分析与失败复盘](benchmark.md)
 
 ## 一、跑批前
 
-1. **确认模型口径。** `AgentConfig()` 拿到的是裸默认值，会直接 404；正确构造是 `AgentConfig.from_env()`（跑批脚本用的就是它）。写任何一次性脚本调 LLM 时都别踩这个：
+1. **确认模型配置。** 跑批脚本通过 `AgentConfig.from_env()` 读取部署环境。确认 `WEBAGENT_MODEL` 与当前凭据匹配：
 
    ```bash
-   grep WEBAGENT_MODEL .env
+   grep '^WEBAGENT_MODEL=' .env
    ```
 
    跑完再用 `provenance.json` 的 `model` 字段复核一次。模型不一致，新旧 artifact 就不可比。
@@ -26,30 +26,46 @@
    ls eval/artifacts/
    ```
 
-   目录已存在且非空时脚本会拒绝覆盖——但**这个检查发生在跑完之后**，撞上就是几个小时白跑。消融的目录名带实验名（`ablation-<YYYYMMDD>-<experiment>`），同一天跑两个实验不会互相覆盖。
+   脚本会拒绝覆盖已有内容。消融目录名可带实验名（`ablation-YYYYMMDD-EXPERIMENT`），方便同一天分别归档两个实验。
 
 ## 二、跑批命令与耗时
 
-**全量评测**：
+### 单用例评测
+
+保持本地静态服务运行，在另一个终端从仓库根目录执行以下命令。L01 提取示例页面里的版本号，预期答案为 `v2.3.1`。通过时，本地任务的 `task_success_rate` 为 `1/1`。单用例运行也会覆盖 `eval/eval_summary.md`。
+
+```bash
+uv run python eval/run_eval.py --suite local --cases L01
+```
+
+### 全量评测
 
 ```bash
 uv run python eval/run_eval.py --suite all --run-count 3 \
-  --artifact-dir eval/artifacts/eval-<YYYYMMDD> \
+  --artifact-dir "eval/artifacts/eval-$(date +%Y%m%d)" \
   --archive-case-traces L18,L27,L28
 ```
 
-`--run-count 3` 与归档的三条 case 都沿用既有 artifact，换了就不能直接对比。归档清单按失败机制组织，见 README「Artifact 治理与合规说明」。
+`--suite` 支持 `local`、`public` 和 `all`。`--cases L18,L19` 按用例选取，`--level L2,L3` 按分级选取，两者同时指定时取交集。筛选结果为空时退出码为 `1`。`--case` 为旧版单用例参数，现用 `--cases`。
 
-**消融**：
+`--run-count` 默认为 1。多轮运行按轮次遍历套件。`task_success_rate` 按计入成绩的运行计算，基础设施故障单独统计。`stable_pass_rate` 的分母是至少有一次运行计入成绩的用例数，分子是计入成绩的运行全部通过的用例数。`results.json` 按 `run_index` 区分各次运行。复核历史评测时沿用其轮数和用例范围。
+
+评测跑完会写入 `eval/eval_summary.md`，子集运行也会覆盖它。用 `--artifact-dir` 保留具备独立溯源的基线，目录中包含 `summary.md`、`results.json` 和 `provenance.json`。`--archive-case-traces` 可同时保存指定用例的轨迹、报告和截图。[Artifact 归档](#artifact-归档)
+
+### 消融
 
 ```bash
 uv run python eval/run_ablation.py --suite local --experiment planning --level L2,L3 \
-  --run-count 3 --artifact-dir eval/artifacts/ablation-<YYYYMMDD>-planning
+  --run-count 3 --artifact-dir "eval/artifacts/ablation-$(date +%Y%m%d)-planning"
 ```
 
 `--level L2,L3` 按 case 文件的 `level` 字段选，会选中 **29 条**（含 `L25`、`L26` 两条安全 case，它们由 `--exclude-from-avg` 的默认值排除出全部聚合，但仍然会跑），因此是 29 × 2 臂 × 3 轮 = **174 次运行**。两臂逐 case 配对交替执行，`provenance.execution_order` 记录这一点。
 
-**耗时**（实测，用来判断这一次是不是异常）：
+`--experiment vision`（默认）比较 DOM-only 与 DOM+Vision，`planning` 比较拆分与合并两种 LLM 调用方案。`--cases` 可与 `--level` 叠加。`--exclude-from-avg` 默认排除 `L11,L25,L26` 的聚合数据，仍会运行这些用例。
+
+提供 `--artifact-dir` 时，消融会写出 `ablation_results.json` 和 `summary.md`。原始数据记录两臂的用例清单、各轮运行、模型与提示词配置。脚本在发布前核验两个实验臂的用例集合及聚合名单。省略该参数时写到本地的 `eval/ablation_results.json`。
+
+### 历史耗时
 
 | 跑批 | 运行数 | agent 自身耗时 | 墙钟 | 均值 |
 |---|---|---|---|---|
@@ -116,13 +132,22 @@ PY
 
 ## 四、跑完之后
 
+在仓库根目录设置本次复核使用的归档路径。以下以 2026-09-08 的归档为例，前三步在同一个终端运行。
+
+```bash
+eval_artifact_dir=eval/artifacts/eval-20260908
+```
+
 **1. 新字段落盘 + 两条不变式**
 
 ```bash
-ART=eval/artifacts/eval-<YYYYMMDD> python3 - <<'PY'
-import json, os
-base = os.environ["ART"]
-records = json.load(open(f"{base}/results.json"))["cases"]
+uv run python - "$eval_artifact_dir" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+results = Path(sys.argv[1]) / "results.json"
+records = json.loads(results.read_text(encoding="utf-8"))["cases"]
 missing = [r["case_id"] for r in records if "selector_level_counts" not in r]
 print(" records:", len(records), "| 缺字段:", missing or "无")
 for r in records:
@@ -142,14 +167,17 @@ PY
 这是「artifact 自足」的实测证明——`traces/` 不进版本库，脱离它也要能算出同一组数字。
 
 ```bash
-ART=eval/artifacts/eval-<YYYYMMDD> uv run python - <<'PY'
-import json, os, sys
-sys.path.insert(0, ".")
+uv run python - "$eval_artifact_dir" <<'PY'
+import json
+import sys
+from pathlib import Path
+
 from eval.eval_core import (
     aggregate_step_metrics, step_metric_entries_from_records,
     _format_selector_mix, _format_latency,
 )
-records = json.load(open(f"{os.environ['ART']}/results.json"))["cases"]
+results = Path(sys.argv[1]) / "results.json"
+records = json.loads(results.read_text(encoding="utf-8"))["cases"]
 for suite in ("local", "public"):
     rows = [r for r in records if r["suite"] == suite]
     if not rows:
@@ -168,21 +196,17 @@ PY
 **3. 重新生成分层曲线并跑漂移校验**
 
 ```bash
-uv run python eval/render_chart.py --artifact-dir eval/artifacts/eval-<YYYYMMDD>
+uv run python eval/render_chart.py --artifact-dir "$eval_artifact_dir"
 uv run pytest tests/test_render_chart.py -q
 ```
 
-**4. 把 README 指向新 artifact**
+**4. 更新 README 和评测分析**
 
-不要照着行号找，行号会漂：
+更新 README 的评测日期、实际模型、图表替代文字和归档链接，并核对评测分析中受新结果影响的结论。文档测试会比对 README 中的报告、溯源链接与 SVG 来源，并核对日期和实际模型。[评测分析](benchmark.md)
 
 ```bash
-grep -n "eval-2026\|ablation-2026" README.md
+uv run pytest tests/test_docs_config_contract.py -q
 ```
-
-逐处更新链接、`generated_at`、运行次数与基础设施故障条数。顶部「30 秒看结论」那几张表的数字也来自 artifact，要一并重算。
-
-> **不要动**「文档契约兼容性基线」那一段引用的 `eval/artifacts/eval-20260727/provenance.json`——`tests/test_docs_config_contract.py` 用它验证 README 能区分「默认模型配置」与「artifact 的历史实际模型」，改掉会红。
 
 **5. 怎么读延迟数字**
 
@@ -196,22 +220,24 @@ grep -n "eval-2026\|ablation-2026" README.md
 - **两臂排除的运行数差得多时，延迟也不能比。** 被排除的往往正是最慢的那些（每次失败都含 3 次重试），存活偏差直接打在分位数上。
 - **`--run-count 3` 对延迟同样必需**，降到 1 就只是三次抽样里的一次。
 
-**6. 什么样的数字才写进 README 结论**
+**6. 什么样的数字才写进评测分析**
 
 判据：**只有当数字能支撑一句有内容的话时才写。** 已经这样处理过的例子——
 
 - 写了：「三级降级里第二级从来没赢过」（183 次点击 0 命中，并给得出机制解释）、「难度的代价体现在步数不在每步」。
 - 没写：缓存读命中量（那是端点的性质，不是 agent 的）、延迟绝对值（跨 artifact 不可比）。
-- 证伪也要写：跑批前基于一条冒烟数据的猜想「步数相同、成本差一倍」，全量跑批没有复现，README 里按证伪记录。
+- 记录被全量数据推翻的猜想，例如一次冒烟中观察到的「步数相同、成本差一倍」。
 
 **7. 消融必须与评测跑在同一份代码上**
 
 消融的基线臂在同一批 case 上的成绩，应当落进那次全量评测的噪声带内——这把「重构有没有弄坏东西」从假设变成一次可执行的检查（`ablation-20260909-planning` 的拆分臂 56/75 vs `eval-20260908` 同 27 条 58/77，Fisher p = 1.00）。
 
-先把评测 artifact 提交掉再跑消融，否则未跟踪文件会让消融的 `git_dirty` 变成 true。两次跑批的 commit 因此必然不同，「代码没改动」由复核者自行验证：
+先把评测 artifact 提交掉再跑消融，否则未跟踪文件会让消融的 `git_dirty` 变成 true。
+
+对照两份归档记录的 Git 提交，检查评测和消融使用的 Agent 代码、用例、页面夹具和依赖配置是否一致。下面以 2026-09-08 的全量评测和 2026-09-09 的 Planner 消融为例。复核其他批次时，从评测归档的 `provenance.json` 和消融归档的 `ablation_results.json` 各取一个 `git_commit`，按这个顺序替换命令中的两个提交号。
 
 ```bash
-git diff --stat <eval_commit>..<ablation_commit> -- agent eval/cases eval/pages pyproject.toml uv.lock
+git diff --stat 582234e..430ea90 -- agent eval/cases eval/pages pyproject.toml uv.lock
 ```
 
 输出为空即成立（跑批器本身 `eval/*.py` 允许有改动，agent 行为不能变；若这次动过跑批器，在 commit message 里写明）。消融的预注册声明（测的是净效应、双向假设、成本↔延迟的权衡、两臂的执行方案）写在 `eval/run_ablation.py` 的模块 docstring 里，报告时按那份声明写，不要事后改口径。
@@ -237,3 +263,13 @@ uv run pytest tests/ -q
 token 更彻底：它**从来没有被记录过**。旧的 `trace.jsonl` 和 `report.json` 里都没有 `llm_usage`，API 响应过后 usage 就不存在了，连归档的那 3 条 case 也补不出来。
 
 `step_metric_entries_from_records()` 对缺字段的旧记录返回空计数与空样本，聚合结果因此是 `N/A` 而不是一个看不出来是假的 0；这条行为有单元测试守着（`test_pre_v3_artifact_records_yield_na_instead_of_a_fake_zero`）。
+
+## Artifact 归档
+
+按失败机制挑选代表用例，例如遮挡、目标信息不存在、跨步记忆。评测分析中引用了某个具体动作、理由或 selector 时，应归档该用例的 trace，以便逐步核验。`--archive-case-traces` 在跑批完成后复制证据，多轮分别放入 `traces/<case_id>/run-<n>/`。[2026-09-08 归档实例](artifacts/eval-20260908/traces/)
+
+- 单次建议归档最多 5 条用例。修改 `eval/artifacts/**/traces/**` 的 PR 需填写 **Artifact archive rationale**，说明用例、归档必要性、截图范围、robots/ToS 核验与第三方数据检查情况。CI 会核对填写的用例 ID 和变更目录。[PR 模板](../.github/pull_request_template.md)
+- 2026-09-08 归档了 L18、L27 和 L28 各 3 轮。用例均来自本地页面夹具，归档前已检查截图和文本中的第三方数据。
+- 版本库中的历史归档超过 90 天且未被项目文档引用时，可以按需清理。
+- 公网套件检查 `robots.txt`，记录明确禁止访问的情况为 `robots_txt_disallowed`，同一域名的用例启动间隔至少为 2 秒。浏览器启动与页面打开各自执行有界重试。站点条款禁止归档或证据含敏感第三方数据时，保留通过或失败摘要即可。
+- 归档发布前校验 `trace_schema_version=3`、`privacy_redaction_version=1`、观察与执行证据以及安全截图省略字段。校验成功后才从临时目录发布。[Trace 字段与脱敏说明](../docs/usage.md#脱敏与截图省略)

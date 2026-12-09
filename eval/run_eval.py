@@ -415,8 +415,8 @@ def main() -> None:
         "--run-count",
         type=int,
         default=1,
-        help="每条 case 运行几次（默认 1）。>1 时 task_success_rate 按 run 计，"
-             "并额外产出 stable_pass_rate（每一轮都通过的 case 占比）",
+        help="每条 case 运行几次（默认 1）。多轮运行会额外报告 stable_pass_rate，"
+             "即计分轮均通过的用例占比，分母为至少有一轮计分的用例数。",
     )
     parser.add_argument(
         "--artifact-dir",

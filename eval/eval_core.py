@@ -1018,15 +1018,9 @@ def _is_multi_run(outcomes: list[CaseOutcome]) -> bool:
 
 
 def _stable_pass_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
-    """(每一轮都通过的 case 数, 参与统计的 case 数)。
+    """返回计分轮均通过的用例数和至少有一轮计分的用例数。
 
-    它和 task_success_rate 回答的是两个不同的问题：后者的分母是 run 数，
-    衡量"随便挑一次运行，通过的概率有多大"；这里的分母是 case 数，衡量
-    "这条 case 是稳定过的，还是时过时不过"。两者的差值就是间歇性失败的规模。
-
-    分母沿用 task_success_rate 的基础设施故障排除口径：只看非 infra 的运行，
-    一条 case 的所有运行都是 infra 故障时整条排除（它这一轮根本没测成，
-    既不能算稳定通过，也不能算不稳定）。
+    两个计数都排除基础设施故障。本指标按用例汇总，task_success_rate 按运行汇总。
     """
     stable = 0
     counted = 0

@@ -181,7 +181,7 @@ def _scope_note(
         success, total, cases = safety_tally
         excluded.append(f"安全拦截 {cases} 条（{success}/{total} 通过）")
     if excluded:
-        note += "；" + "、".join(excluded) + "不进曲线，理由见 README"
+        note += "。另行统计" + "、".join(excluded)
     return note
 
 
@@ -273,8 +273,8 @@ def render_svg(
         f'fill="{_TEXT_PRIMARY}">分层任务成功率</text>',
         f'<text x="{_PAD_X}" y="60" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,'
         f'Helvetica,Arial,sans-serif" font-size="12.5" fill="{_TEXT_SECONDARY}">'
-        f'同一个 agent、同一套配置，按障碍是否给出可归因反馈分级'
-        f'{f"；每条 case 跑 {run_count} 次" if run_count > 1 else ""}</text>',
+        f'同一套运行配置，按障碍反馈与任务所需判断分级'
+        f'{f"，每条用例运行 {run_count} 次" if run_count > 1 else ""}</text>',
         # 口径必须自陈：本图只含自建的本地 case，公开网站那 5 条按 artifact
         # 自身的时效性声明不进曲线，但要在图上说明它们存在、结果如何。
     ]
@@ -309,9 +309,9 @@ def render_svg(
             f'BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" '
             f'font-weight="600" fill="{_TEXT_PRIMARY}">{row["ratio"] * 100:.0f}%</text>'
         )
-        detail = f'{row["success"]}/{row["total"]} 次运行'
+        detail = f'{row["success"]}/{row["total"]} 次计分运行'
         if run_count > 1:
-            detail += f' · {row["stable"]}/{row["case_count"]} 条稳定通过'
+            detail += f' · {row["stable"]}/{row["case_count"]} 条计分轮均通过'
         lines.append(
             f'<text x="{_BAR_X}" y="{bar_y + _BAR_H + 17}" font-family="-apple-system,'
             f'BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" '

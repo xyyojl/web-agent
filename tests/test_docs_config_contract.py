@@ -12,7 +12,6 @@ _README = _ROOT / "README.md"
 _TECH_SPEC = _ROOT / "docs" / "tech-spec.md"
 _ARCH_DESIGN = _ROOT / "docs" / "arch-design.md"
 _PRD = _ROOT / "docs" / "prd.md"
-_PROVENANCE = _ROOT / "eval" / "artifacts" / "eval-20260727" / "provenance.json"
 
 
 def test_docs_match_observation_text_default():
@@ -29,15 +28,30 @@ def test_docs_match_observation_text_default():
         assert not re.search(r"1\s*[~–-]\s*2k\s*token", document.read_text(encoding="utf-8"))
 
 
-def test_readme_distinguishes_default_and_artifact_model():
-    """README 必须区分默认模型配置与 artifact 的历史实际模型。"""
-    provenance = json.loads(_PROVENANCE.read_text(encoding="utf-8"))
+def test_readme_links_one_evaluation_artifact_and_distinguishes_models():
+    """README 的报告、溯源与图表必须来自同一份评测归档。"""
     readme = _README.read_text(encoding="utf-8")
+    report_link = re.search(r"\[汇总报告\]\((eval/artifacts/eval-\d{8})/summary\.md\)", readme)
+    provenance_link = re.search(
+        r"\[运行溯源\]\((eval/artifacts/eval-\d{8})/provenance\.json\)", readme
+    )
+    chart_link = re.search(r'<img\s+src="(eval/assets/level_curve\.svg)"', readme)
+    assert report_link is not None, "README 缺少评测汇总报告链接"
+    assert provenance_link is not None, "README 缺少评测运行溯源链接"
+    assert chart_link is not None, "README 缺少分层评测图表"
 
-    assert f"`{AgentConfig().model}`" in readme
-    assert f"`{provenance['model']}`" in readme
-    assert "eval/artifacts/eval-20260727/provenance.json" in readme
-    assert f"`generated_at`: `{provenance['generated_at']}`" in readme
+    chart = (_ROOT / chart_link.group(1)).read_text(encoding="utf-8")
+    chart_source = re.search(r"<!-- source: (.+?) -->", chart)
+    assert chart_source is not None, "分层评测图表缺少来源标记"
+    assert report_link.group(1) == provenance_link.group(1) == chart_source.group(1)
+
+    artifact = _ROOT / provenance_link.group(1)
+    assert (artifact / "summary.md").is_file()
+    provenance = json.loads((artifact / "provenance.json").read_text(encoding="utf-8"))
+    eval_date = provenance["generated_at"].split("T", 1)[0]
+
+    assert f"默认模型为 `{AgentConfig().model}`" in readme
+    assert f"{eval_date} 的评测使用 `{provenance['model']}`" in readme
 
 
 _CASE_SCHEMA = _ROOT / "eval" / "cases" / "case_schema.md"
