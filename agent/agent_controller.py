@@ -17,7 +17,7 @@ from typing import cast
 
 from agent.action_selector import ActionSelector
 from agent.config import AgentConfig
-from agent.exceptions import LLMError, SafetyError
+from agent.exceptions import LLMError, LLMProviderStopped, SafetyError
 from agent.decider import build_decider
 from agent.executor import PlaywrightExecutor
 from agent.llm_usage import (
@@ -569,6 +569,12 @@ class AgentController:
                         steps=step + 1,
                         fail_reason=f"safety_violation: {exc.message}",
                     )
+                except LLMProviderStopped as exc:
+                    self._finalize(
+                        task=task, success=False, output=None, steps=step + 1,
+                        fail_reason=f"llm_unavailable: {exc.message}",
+                    )
+                    raise
                 except LLMError as exc:
                     logger.warning("任务在第 %d 步 LLM 调用失败，终止: %s", step, exc)
                     # 分成两个前缀：服务端没给出可用响应（环境故障，评测口径里不计分）

@@ -27,6 +27,29 @@ uv run python main.py --task "返回页面标题" --url https://example.com --ma
 
 CLI 在任务成功时返回退出码 `0`，失败时返回 `1`。触发 `SafetyError` 或 `LLMError` 时会打印相应错误。
 
+## 使用 ChatGPT 套餐额度
+
+安装依赖后运行以下命令，在浏览器里用自己的 ChatGPT 账号登录，并授权 Web Agent 使用套餐额度。`models` 会列出该账号可选的模型标识。
+
+```bash
+uv sync
+uv run python -m agent.chatgpt_auth login
+uv run python -m agent.chatgpt_auth models
+```
+
+用列表中的模型替换示例值。保持快速开始中的本地服务运行，再执行单用例评测。相同的环境变量也适用于 `main.py` 和 `eval/run_ablation.py`。
+
+```bash
+WEBAGENT_LLM_PROVIDER=chatgpt WEBAGENT_MODEL=gpt-6.2-sol \
+  uv run python eval/run_eval.py --suite local --cases L01
+```
+
+L01 的预期输出为 `v2.3.1`，评测通过时本地成功率为 `1/1`。单用例运行会覆盖 `eval/eval_summary.md`。评测归档会记录所用的 Provider 和模型。[跑批手册](../eval/runbook.md#单用例评测)
+
+连接默认保存在 `~/.config/web-agent/chatgpt/`，也支持 `XDG_CONFIG_HOME`。可用 `WEBAGENT_CHATGPT_PROFILE` 指定另一个本地登录配置，并对同一配置运行 `uv run python -m agent.chatgpt_auth logout` 断开连接。
+
+套餐或应用额度达到上限时，当前任务或评测会停止。只想使用套餐内额度时，请在 Web Agent 的应用用量设置中关闭付费积分，并在运行 L01 后核对用量。此 Provider 使用套餐授权，独立 API 计费有单独的接入流程。[ChatGPT 用量设置](https://chatgpt.com/settings/usage) · [账户与额度说明](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions#tracking-usage)
+
 ## 运行轨迹
 
 默认输出目录为 `traces/run-<timestamp>-<id>/`。`report.json` 汇总任务状态、输出和失败原因，`trace.jsonl` 每步写一行，PNG 记录执行动作前的页面状态。

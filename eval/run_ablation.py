@@ -1116,6 +1116,11 @@ async def main_async(
         sys.exit(1)
 
     base_config = AgentConfig.from_env()
+    sampling_params = SAMPLING_PARAMS
+    if base_config.llm_provider == "chatgpt":
+        sampling_params = {
+            caller: {**params, "max_tokens": None} for caller, params in SAMPLING_PARAMS.items()
+        }
 
     # DS-W2: 确定 included / excluded case 集合
     all_case_ids = [c.get("id", "?") for c in cases]
@@ -1159,7 +1164,7 @@ async def main_async(
             arm_overrides=arm.overrides,
         )
         summaries[arm.label]["prompt_fingerprint"] = _compute_prompt_fingerprint(
-            SAMPLING_PARAMS, arm,
+            sampling_params, arm,
         )
 
     # DS-W2 验证策略：各臂 case 集一致性验证
@@ -1171,7 +1176,7 @@ async def main_async(
     if not artifact_dir:
         git_commit, git_dirty = _get_git_info()
     prompt_fingerprints = {
-        arm.label: _compute_prompt_fingerprint(SAMPLING_PARAMS, arm) for arm in arms
+        arm.label: _compute_prompt_fingerprint(sampling_params, arm) for arm in arms
     }
     # 跨臂合计，回答"整场实验的开销"；分臂对比看 groups[label]。
     experiment_tokens = aggregate_token_cost([
@@ -1191,6 +1196,7 @@ async def main_async(
         "git_commit": git_commit,
         "git_dirty": git_dirty,
         "model": base_config.model,
+        "llm_provider": base_config.llm_provider,
         # 同 eval artifact：两者影响延迟与 token，且可由环境变量覆盖。
         "llm_timeout": base_config.llm_timeout,
         "llm_retry": base_config.llm_retry,
@@ -1198,7 +1204,7 @@ async def main_async(
         "experiment": experiment,
         "arms": [dataclasses.asdict(arm) for arm in arms],
         "prompt_fingerprints": prompt_fingerprints,
-        "sampling_params": SAMPLING_PARAMS,
+        "sampling_params": sampling_params,
         "run_count_per_group": run_count,
         "execution_order": _EXECUTION_ORDER,
         "suite": suite_arg,

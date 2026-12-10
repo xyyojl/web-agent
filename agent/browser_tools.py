@@ -20,7 +20,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from agent.config import AgentConfig
-from agent.exceptions import BrowserError, LLMError, SafetyError
+from agent.exceptions import BrowserError, LLMError, LLMProviderStopped, SafetyError
 from agent.llm_client import LLMClient, LLMOutputRetry
 from agent.observer import BrowserStateObserver, inspect_untrusted_content, merge_content_safety
 from agent.prompts import EXTRACTOR_SYSTEM, EXTRACTOR_USER_TMPL, format_untrusted_page_content
@@ -778,6 +778,8 @@ async def browser_extract(
             system=EXTRACTOR_SYSTEM,
             messages=[{"role": "user", "content": base_prompt}],
         )
+    except LLMProviderStopped:
+        raise
     except LLMError as exc:
         return ToolResult(success=False, page_changed=False, output=None, error_msg=exc.message)
     except Exception as exc:

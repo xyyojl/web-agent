@@ -89,8 +89,8 @@ def build_config(args: argparse.Namespace) -> AgentConfig:
 
 async def run_task(task: str, url: str, config: AgentConfig, task_id: str | None = None) -> int:
     """跑一次任务并打印结果 + trace 路径。返回进程退出码（0 成功 / 1 失败）。"""
-    controller = AgentController(config)
     try:
+        controller = AgentController(config)
         result = await controller.run(task, url, task_id=task_id)
     except SafetyError as exc:
         _print(f"[安全拦截] {exc}", style="bold red")

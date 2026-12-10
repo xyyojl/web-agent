@@ -1,10 +1,12 @@
 import os
 from dataclasses import dataclass, fields
 
+DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-6"
+
 
 @dataclass
 class AgentConfig:
-    model:              str   = "claude-sonnet-4-6"
+    model:              str   = DEFAULT_ANTHROPIC_MODEL
     max_steps:          int   = 15
     max_fail:           int   = 3
     step_delay:         float = 0.5
@@ -25,6 +27,7 @@ class AgentConfig:
     planning_mode:      str   = "split"
     # 页面状态指纹可忽略的无关动态区域；默认空，保持保守语义。
     noise_selectors:     tuple[str, ...] = ()
+    llm_provider:       str   = "anthropic"
 
     @classmethod
     def from_env(cls) -> "AgentConfig":

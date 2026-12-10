@@ -37,6 +37,7 @@ from agent import (
     Verifier,
     VerifyResult,
 )
+from agent.exceptions import LLMProviderStopped
 from agent.llm_usage import collect_llm_usage, totals_of
 from agent.privacy import extract_sensitive_values, redact_data, redact_text
 
@@ -477,6 +478,8 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
         with collect_llm_usage() as verify_usage:
             outcome.verify_result = await verifier.verify(case, agent_result)
         outcome.verify_llm_usage = verify_usage.snapshot()
+    except LLMProviderStopped as exc:
+        raise EvalAborted(exc.message) from None
     except Exception as exc:  # 调用方批量任务的最后一道兜底，不能让它向上传播
         # crash_reason 仍需在内存中保留，交给后续统一脱敏边界处理；但日志
         # 不能写入异常消息或 traceback，因为两者都可能携带 browser_type 输入。
@@ -1491,6 +1494,7 @@ def build_provenance(
         "case_ids": case_ids,
         "run_count": run_count,
         "model": config.model,
+        "llm_provider": config.llm_provider,
         "vision": config.vision,
         "max_steps": config.max_steps,
         "max_fail": config.max_fail,

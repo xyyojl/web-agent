@@ -1,4 +1,4 @@
-"""共享的 Anthropic 客户端初始化 + 统一重试策略。
+"""共享的 LLM Provider 调度与重试策略。
 
 WebPlanner / ActionSelector / Verifier（llm_judge 模式）/ browser_tools
 （browser_extract）过去各自实现了几乎一致的一段代码（客户端懒加载 +
@@ -23,7 +23,7 @@ import anthropic
 from anthropic.types import Message
 
 from agent.config import AgentConfig
-from agent.exceptions import LLMError
+from agent.exceptions import LLMError, LLMProviderStopped
 from agent.llm_usage import record_message
 
 logger = logging.getLogger(__name__)
@@ -71,6 +71,14 @@ class LLMEmptyResponse(LLMOutputRetry):
     """
 
 
+class LLMProviderRequestError(Exception):
+    """可重试的 Provider 请求错误，消息可写入评测日志。"""
+
+    def __init__(self, message: str, *, rate_limited: bool = False) -> None:
+        super().__init__(message)
+        self.rate_limited = rate_limited
+
+
 class LLMClient:
     """封装"客户端懒加载 + 统一重试策略"，供各推理/决策/校验层复用。
 
@@ -82,6 +90,8 @@ class LLMClient:
     """
 
     def __init__(self, config: AgentConfig) -> None:
+        if config.llm_provider not in ("anthropic", "chatgpt"):
+            raise LLMProviderStopped("WEBAGENT_LLM_PROVIDER 必须为 anthropic 或 chatgpt")
         self._config = config
 
     async def call_with_retry(
@@ -91,23 +101,27 @@ class LLMClient:
         parse_response: Callable[[Message], T],
         **create_kwargs: object,
     ) -> T:
-        """发起一次（含重试的）Messages API 调用，返回 parse_response 解析后的结果。
+        """调用配置中的 Provider，返回 parse_response 解析后的结果。
 
         caller_name：日志前缀（如 "WebPlanner"/"ActionSelector"），方便从日志里
             分辨是谁在重试，不影响重试逻辑本身；同时经
             agent.llm_usage.CALLER_USAGE_KEYS 映射成 token 用量的归因键。
             新增调用方时必须在那张表里登记，否则用量会落进 "other"。
-        create_kwargs：透传给 client.messages.create() 的其余参数
+        create_kwargs：使用现有 Messages API 的请求格式
             （model/system/messages/tools/tool_choice/max_tokens 等）；
+        ChatGPT Provider 会将适用的字段转换为 Responses API 请求。
             timeout 统一取 self._config.llm_timeout，调用方不需要重复传。
         """
-        client = _get_shared_anthropic_client()
+        if self._config.llm_provider == "chatgpt":
+            from agent.chatgpt_provider import ChatGPTProvider
+
+            create_message = ChatGPTProvider().create_message
+        else:
+            create_message = _get_shared_anthropic_client().messages.create
         max_attempts = max(1, self._config.llm_retry)
         last_exc: Exception | None = None
 
-        # 下面用 cast(Message, ...) 收窄类型的前提是"调用方不会传 stream=True"，
-        # 这里显式断言守住这个前提，避免以后哪个调用方悄悄传了 stream=True，
-        # 却因为 cast 被静默当成 Message 处理，实际拿到的其实是 AsyncStream。
+        # Provider 只把完整的 Message 交给现有解析器。
         assert "stream" not in create_kwargs, (
             "LLMClient.call_with_retry() 不支持流式响应（stream=True）"
         )
@@ -116,26 +130,25 @@ class LLMClient:
             will_retry = attempt + 1 < max_attempts
 
             try:
-                # client.messages.create() 是重载方法：stream=True 时返回
-                # Message | AsyncStream[...] 联合类型，stream=False/省略时
-                # 才返回单一的 Message。**create_kwargs 是一个普通
-                # dict[str, object]，类型检查器没法据此静态确认调用方
-                # 没传 stream=True，只能退化成联合类型——但运行时四个
-                # 调用方（Planner/ActionSelector/Verifier/browser_tools）
-                # 都不会传 stream，所以这里用 cast 显式收窄，而不是真的
-                # 需要处理流式响应的分支逻辑。
-                raw_message = await client.messages.create(
+                raw_message = await create_message(
                     timeout=self._config.llm_timeout, **create_kwargs
                 )
                 message = cast(Message, raw_message)
                 # 位置必须在 parse_response 之前：输出不可用而被 LLMOutputRetry
                 # 重试掉的调用同样消耗了 token，移到后面会漏记它们。
                 record_message(caller_name, message)
-            except anthropic.RateLimitError as exc:
-                # 429 速率限制：免费模型速率窗口通常为 1 分钟，
-                # 短时间指数退避反而加剧频率压力，改用固定的 rate_limit_delay 更可靠。
+                if self._config.llm_provider == "chatgpt":
+                    if message.stop_reason == "refusal":
+                        raise LLMOutputRetry("ChatGPT 模型拒绝生成本次结果")
+                    if message.stop_reason == "max_tokens":
+                        raise LLMOutputRetry("ChatGPT 模型输出达到 token 上限，结果被截断")
+                return parse_response(message)
+            except (anthropic.APIError, LLMProviderRequestError) as exc:
                 last_exc = exc
-                wait_secs = self._config.rate_limit_delay
+                rate_limited = isinstance(exc, anthropic.RateLimitError) or (
+                    isinstance(exc, LLMProviderRequestError) and exc.rate_limited
+                )
+                wait_secs = self._config.rate_limit_delay if rate_limited else 2**attempt
                 logger.warning(
                     "%s LLM 调用失败（第 %d/%d 次尝试）: %s%s",
                     caller_name, attempt + 1, max_attempts, exc,
@@ -143,20 +156,6 @@ class LLMClient:
                 )
                 if will_retry:
                     await asyncio.sleep(wait_secs)
-                continue
-            except anthropic.APIError as exc:
-                last_exc = exc
-                logger.warning(
-                    "%s LLM 调用失败（第 %d/%d 次尝试）: %s%s",
-                    caller_name, attempt + 1, max_attempts, exc,
-                    "，即将重试" if will_retry else "，已达重试上限",
-                )
-                if will_retry:
-                    await asyncio.sleep(2**attempt)  # 1s / 2s / 4s / ...
-                continue
-
-            try:
-                return parse_response(message)
             except LLMOutputRetry as exc:
                 last_exc = exc
                 logger.warning(
@@ -168,7 +167,6 @@ class LLMClient:
                 )
                 if will_retry:
                     await asyncio.sleep(2**attempt)
-                continue
 
         last_exc_desc = last_exc.message if isinstance(last_exc, LLMError) else str(last_exc)
         logger.error(

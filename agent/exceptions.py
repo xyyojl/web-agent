@@ -130,6 +130,13 @@ class LLMError(WebAgentError):
         )
 
 
+class LLMProviderStopped(LLMError):
+    """配置、授权或套餐额度需要用户处理，立即停止当前运行。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, stage="request")
+
+
 class EvalError(WebAgentError):
     """Eval 配置错误 — 触发：case 格式错误、URL 无法访问。
 

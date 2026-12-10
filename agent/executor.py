@@ -19,7 +19,7 @@ from agent.browser_tools import (
     browser_type,
 )
 from agent.config import AgentConfig
-from agent.exceptions import SafetyError
+from agent.exceptions import LLMProviderStopped, SafetyError
 from agent.observer import BrowserStateObserver
 from agent.tracer import TraceLogger
 from agent.types import LLMAction, ObserveResult, ToolResult
@@ -152,8 +152,8 @@ class PlaywrightExecutor:
 
         try:
             return await self._dispatch(action_name, action, obs)
-        except SafetyError:
-            # 同 open()：安全拦截刻意穿透，不在此处转换成 ToolResult。
+        except (SafetyError, LLMProviderStopped):
+            # 安全拦截或 Provider 停止条件交给控制器结束任务。
             raise
         except Exception as exc:
             logger.warning("执行 action=%s 时发生未捕获异常: %s", action_name, exc)

@@ -16,7 +16,7 @@ from anthropic.types import Message, MessageParam, TextBlock
 from genson import SchemaBuilder
 
 from agent.config import AgentConfig
-from agent.exceptions import LLMError
+from agent.exceptions import LLMError, LLMProviderStopped
 from agent.llm_client import LLMClient, LLMEmptyResponse, LLMOutputRetry
 from agent.prompts import JUDGE_SYSTEM
 from agent.types import AgentResult, EvalCase, VerifyResult
@@ -461,6 +461,8 @@ class Verifier:
                 system=JUDGE_SYSTEM,
                 messages=messages,
             )
+        except LLMProviderStopped:
+            raise
         except LLMError as llm_exc:
             # 缺 API Key、网络/API 错误耗尽重试、输出格式问题耗尽重试——
             # 统一在这里退化成 VerifyResult(success=False, ...)，

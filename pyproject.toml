@@ -6,12 +6,14 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "anthropic>=0.116.0,<1",
+    "filelock>=3.20,<4",
     "genson>=1.4.0,<2",
     "httpx>=0.28.1",
     "jsonschema>=4.26.0,<5",
     # <1.62 而不是 <2：playwright 的 minor 版本会更换捆绑的 Chromium，
     # 而浏览器行为是评测基线的一部分。
     "playwright>=1.61.0,<1.62",
+    "pyjwt[crypto]>=2.10,<3",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
     "pytest-cov>=7.1.0",

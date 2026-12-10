@@ -6,7 +6,7 @@
 
 ## 快速开始
 
-需要 Python 3.11+、`uv` 和 Anthropic API 密钥。已有本地副本时，进入仓库根目录，从 `uv sync` 开始。
+需要 Python 3.11+ 和 `uv`。已有本地副本时，进入仓库根目录，从 `uv sync` 开始。
 
 ```bash
 git clone https://github.com/xyyojl/web-agent.git
@@ -17,6 +17,8 @@ cp -n .env.example .env
 ```
 
 在 `.env` 中填写 `ANTHROPIC_API_KEY`。默认模型为 `claude-sonnet-4-6`，可用 `WEBAGENT_MODEL` 指定当前凭据可访问的模型。完整配置见 [`.env.example`](.env.example)。
+
+也可以用 ChatGPT 账号登录并授权套餐额度，作为本地任务和评测的模型后端。[ChatGPT 接入步骤](docs/usage.md#使用-chatgpt-套餐额度)
 
 启动示例页面，并保持终端运行：
 
