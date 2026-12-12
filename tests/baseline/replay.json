@@ -1,0 +1,13 @@
+{
+  "url": "https://fixture.test/record",
+  "title": "记录详情",
+  "pages": {
+    "shipment": {"批次": "Q17", "货位": "D42"},
+    "sample": {"样本": "M83", "色标": "青蓝"}
+  },
+  "scripts": {
+    "different": ["A", "B", "done"],
+    "repeat": ["A", "A", "B", "done"]
+  },
+  "help": "请提供申请编号，以便我继续查询。"
+}
