@@ -10,7 +10,7 @@
 rg -n 'SafetyError' agent eval
 ```
 
-机器标记用于 Contract 测试；`source` 是“文件 + 函数”锚点，`branch` 用于人工阅读，`condition` 是该 `raise` 最内层 `if` 条件 AST 指纹的 SHA-256，用于同一函数内多个抛出分支的稳定区分。每条标记还固定 `handler`、`report`、`trace` 与 `redaction` 语义。新增来源时必须新增一行和对应标记。
+机器标记用于 Contract 测试；`source` 是“文件 + 函数”锚点，`branch` 用于人工阅读，`condition` 是该 `raise` 最内层 `if` 条件经 AST 解析并由 `ast.unparse` 规范化后计算的 SHA-256，用于同一函数内多个抛出分支的稳定区分。每条标记还固定 `handler`、`report`、`trace` 与 `redaction` 语义。新增来源时必须新增一行和对应标记。
 
 | ID | 抛出点与触发条件（文件 + 函数/分支锚点） | 传播链 / `AgentController.run()` 收口 | report 语义 | trace 语义及脱敏 | 状态 |
 |---|---|---|---|---|---|
@@ -21,12 +21,12 @@ rg -n 'SafetyError' agent eval
 | `OBSERVE-INJECTION` | `agent/agent_controller.py :: _run_step() :: observation_content_safety`；观察结果 `content_safety.status=blocked`，`trigger=prompt_injection`。 | `_run_step()` 在 Planner/Selector 前记录安全事件后抛出 → `run()` 主循环捕获。 | 生成；`output=null`、`fail_reason=safety_violation: …`，不包含页面 payload。 | 有安全事件 trace：标题、正文、元素和 tool output 均为空；仅保留 `status/rule_id/source/content_sha256`。blocked observation 不生成 PNG artifact。 | 已覆盖 |
 | `EXTRACT-INJECTION` | `agent/agent_controller.py :: _run_step() :: extract_content_safety`；Extractor 成功返回后，输出经 `inspect_untrusted_content(..., "extractor_output")` 判为 `blocked`，`trigger=prompt_injection`。 | `_run_step()` 先记 blocked 步骤 trace 后抛出 → `run()` 主循环捕获。 | 生成；`output=null`、`fail_reason=safety_violation: …`，不写 Extractor 输出。 | 有步骤 trace：`tool_output=null`；`content_safety` 保存 `blocked/rule_id/source=extractor_output/content_sha256`，不写命中原文。 | 已覆盖 |
 
-<!-- safetyerror-audit: id=OPEN source=agent/browser_tools.py::browser_open branch=login_abort condition=bb3b25a203fe9de85f9f2447dbc35ec9280c80eefb264e49d0b933f9fccf4f13 handler=run_open report=safety_violation trace=none redaction=not_applicable status=covered -->
-<!-- safetyerror-audit: id=TYPE-SELECTOR source=agent/browser_tools.py::_check_sensitive branch=selector_pattern condition=fa09ac1b46197565324b07dbca018001275cb4f4f6e8414bc813ea2ba4d8f943 handler=run_step report=safety_violation trace=step_recorded redaction=typed_input status=covered -->
-<!-- safetyerror-audit: id=TYPE-ATTR source=agent/browser_tools.py::browser_type branch=attribute_check condition=67a72dd0c88b01164448123617e76364c2c385544baae03378df9f772d17e6de handler=run_step report=safety_violation trace=step_recorded redaction=typed_input status=covered -->
-<!-- safetyerror-audit: id=EXTRACT-LINK-INJECTION source=agent/browser_tools.py::browser_extract branch=extractor_link_content_safety condition=6cc474cbea8bc5a416dd60e3c46a09bb011919d629bceeb6b3cb8a93f29f4759 handler=run_step report=safety_violation trace=safety_event redaction=payload_and_screenshot_omitted status=covered -->
-<!-- safetyerror-audit: id=OBSERVE-INJECTION source=agent/agent_controller.py::_run_step branch=observation_content_safety condition=b5c7749989174ecd441ca99a0b63953e7dd0ab3880783e962605468dc870bc80 handler=run_step report=safety_violation trace=safety_event redaction=payload_omitted status=covered -->
-<!-- safetyerror-audit: id=EXTRACT-INJECTION source=agent/agent_controller.py::_run_step branch=extract_content_safety condition=43b286699c9445eea12b583f93a35cc505b3dfcf41b0abccd2d982b631b9e34a handler=run_step report=safety_violation trace=step_recorded redaction=extract_output_omitted status=covered -->
+<!-- safetyerror-audit: id=OPEN source=agent/browser_tools.py::browser_open branch=login_abort condition=c7ab22af42ac053de6d981dfcc460eae5208322595a2dcd02bf50d0bf121325b handler=run_open report=safety_violation trace=none redaction=not_applicable status=covered -->
+<!-- safetyerror-audit: id=TYPE-SELECTOR source=agent/browser_tools.py::_check_sensitive branch=selector_pattern condition=756dff32ba097369c4a7ceb60c704514999bb0ced3c2ca6bd7cd465878a6faff handler=run_step report=safety_violation trace=step_recorded redaction=typed_input status=covered -->
+<!-- safetyerror-audit: id=TYPE-ATTR source=agent/browser_tools.py::browser_type branch=attribute_check condition=ee8250fb76e094b34b471f13a73dbbe51d1ae142e9df59d7c0d31ec20f0a0a8e handler=run_step report=safety_violation trace=step_recorded redaction=typed_input status=covered -->
+<!-- safetyerror-audit: id=EXTRACT-LINK-INJECTION source=agent/browser_tools.py::browser_extract branch=extractor_link_content_safety condition=d31a886d296bca1d4a8659b4c9bb85ef5cf0514a399177bb697b9edbc78e31f6 handler=run_step report=safety_violation trace=safety_event redaction=payload_and_screenshot_omitted status=covered -->
+<!-- safetyerror-audit: id=OBSERVE-INJECTION source=agent/agent_controller.py::_run_step branch=observation_content_safety condition=cdaab39d9ac9687cbb59b9d9c6847f339c65e38e2d503af577e6414bee5dd081 handler=run_step report=safety_violation trace=safety_event redaction=payload_omitted status=covered -->
+<!-- safetyerror-audit: id=EXTRACT-INJECTION source=agent/agent_controller.py::_run_step branch=extract_content_safety condition=6d9e9b7fe7aa8c33eeed1d1528c69d49dd9a2e24703acdba174b79badbd8cd0a handler=run_step report=safety_violation trace=step_recorded redaction=extract_output_omitted status=covered -->
 
 ## `sensitive_field` trace 最小证据契约
 

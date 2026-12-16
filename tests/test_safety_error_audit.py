@@ -30,10 +30,8 @@ class _RaiseSite:
 
 def _condition_hash(condition: ast.expr | None) -> str:
     """Stable key for the innermost guarding condition of one raise site."""
-    condition_key = (
-        ast.dump(condition, include_attributes=False)
-        if condition is not None else "<unconditional>"
-    )
+    # ast.dump's defaults for empty fields differ between Python versions.
+    condition_key = ast.unparse(condition) if condition is not None else "<unconditional>"
     return hashlib.sha256(condition_key.encode("utf-8")).hexdigest()
 
 

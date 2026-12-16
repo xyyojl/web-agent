@@ -13,7 +13,7 @@
 #
 # [Y4-1] 浏览器版本锁定与缓存：
 # Playwright 浏览器版本随 pyproject.toml 中 playwright 包版本一并锁定
-# （uv.lock 固定该版本），CI 通过 playwright install --with-deps chromium
+# （uv.lock 固定该版本），CI 通过 playwright install --with-deps --only-shell chromium
 # 安装该版本对应的浏览器二进制，不使用"始终装最新"。
 # 浏览器二进制启用 CI 缓存，cache key 基于操作系统 + uv.lock 哈希
 # （uv.lock 变化即代表 playwright 版本可能变化，缓存自然失效）。
@@ -23,6 +23,9 @@ name: Tests
 on:
   push:
   pull_request:
+
+env:
+  PYTHON_DOTENV_DISABLED: '1'
 
 jobs:
   artifact-archive-rationale:
@@ -49,8 +52,14 @@ jobs:
             --pr-body-file "$RUNNER_TEMP/pr-body.md"
 
   unit-tests:
-    name: Unit Tests
+    name: Unit Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.11.18', '3.15.3']
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -62,13 +71,13 @@ jobs:
           save-cache: false
 
       - name: Set up Python
-        run: uv python install 3.11
+        run: uv python install "$UV_PYTHON"
 
       - name: Install locked dependencies
         run: uv sync --frozen
 
       - name: Run unit tests (no browser required)
-        run: uv run pytest tests/ -m "not integration" -q
+        run: uv run --frozen python -m pytest tests/ -m "not integration" -q
 
   integration-tests:
     name: Integration Tests
@@ -80,7 +89,7 @@ jobs:
         uses: astral-sh/setup-uv@v7
 
       - name: Set up Python
-        run: uv python install 3.11
+        run: uv python install
 
       - name: Install locked dependencies
         run: uv sync --frozen
@@ -101,7 +110,7 @@ jobs:
       # package version (not "latest"). --with-deps installs OS-level
       # dependencies needed by Chromium.
       - name: Install Chromium
-        run: uv run playwright install --with-deps chromium
+        run: uv run --frozen python -m playwright install --with-deps --only-shell chromium
 
       # [Y4-2] Flaky retry: first attempt runs all integration tests.
       # If it fails, only the failed tests are retried once (--last-failed).
@@ -109,10 +118,10 @@ jobs:
       - name: Run integration tests (first attempt)
         id: integration-first
         continue-on-error: true
-        run: uv run pytest tests/integration/ -m integration -v
+        run: uv run --frozen python -m pytest tests/integration/ -m integration -v
 
       - name: Retry failed integration tests (flaky retry, max 1)
         if: steps.integration-first.outcome == 'failure'
         run: |
           echo "::warning::Some integration tests failed on first attempt, retrying failed tests once (flaky retry policy)."
-          uv run pytest tests/integration/ -m integration -v --last-failed
+          uv run --frozen python -m pytest tests/integration/ -m integration -v --last-failed

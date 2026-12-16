@@ -6,13 +6,13 @@
 
 ## 快速开始
 
-需要 Python 3.11+ 和 `uv`。已有本地副本时，进入仓库根目录，从 `uv sync` 开始。
+支持 Python 3.11+。默认开发和评测环境使用 `.python-version` 指定的 Python 及 `uv.lock` 锁定的依赖。已有本地副本时，进入仓库根目录，从 `uv sync --locked` 开始。
 
 ```bash
 git clone https://github.com/xyyojl/web-agent.git
 cd web-agent
-uv sync
-uv run playwright install chromium
+uv sync --locked
+uv run --frozen python -m playwright install --only-shell chromium
 cp -n .env.example .env
 ```
 
