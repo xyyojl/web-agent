@@ -294,6 +294,10 @@ def test_login_validates_identity_and_refreshes_saved_session(monkeypatch, tmp_p
                 "expires_in": 15, "token_type": "Bearer", "scope": chatgpt_auth._SCOPES,
             }
         assert form["refresh_token"] == "refresh-first"
+        lock_path = tmp_path / "web-agent" / "chatgpt" / "sessions.lock"
+        with pytest.raises(chatgpt_auth.LockTimeout):
+            with chatgpt_auth.FileLock(lock_path, timeout=0, mode=0o600):
+                pytest.fail("The credential lock must stay held during token refresh")
         return {
             "access_token": "renewed", "refresh_token": "refresh-renewed",
             "expires_in": 3600, "token_type": "Bearer",
