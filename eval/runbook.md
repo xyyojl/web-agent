@@ -28,6 +28,8 @@
 
    脚本会拒绝覆盖已有内容。消融目录名可带实验名（`ablation-YYYYMMDD-EXPERIMENT`），方便同一天分别归档两个实验。
 
+5. **固定运行环境。** 用 `uv sync --locked` 和 `uv run --frozen python -m playwright install --only-shell chromium` 同步当前提交的依赖及无头浏览器。随实验清单登记平台与架构、`uv run --frozen python --version` 输出、`uv.lock` 的 SHA-256，以及 `uv run --frozen python -m playwright install --dry-run --only-shell chromium` 列出的 Chromium 构建版本。对照组和实验组使用同一套已验收的环境。与环境不同的历史归档比较时，单独标注 Python、Chromium 和模型 SDK 的版本差异。
+
 ## 二、跑批命令与耗时
 
 ### 单用例评测

@@ -13,9 +13,8 @@ dependencies = [
     "httpx>=0.29.0,<1",
     "httpx2>=2.18.1,<3",
     "jsonschema>=4.26.0,<5",
-    # <1.62 而不是 <2：playwright 的 minor 版本会更换捆绑的 Chromium，
-    # 而浏览器行为是评测基线的一部分。
-    "playwright>=1.61.0,<1.62",
+    # 限制 minor 版本，因为 Playwright 捆绑的 Chromium 是评测基线的一部分。
+    "playwright>=1.66.0,<1.67",
     "pyjwt[crypto]>=2.10,<3",
     "pytest>=9.2.0,<10",
     "pytest-asyncio>=1.5.0,<2",
