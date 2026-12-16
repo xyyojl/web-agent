@@ -19,6 +19,8 @@ import logging
 from contextlib import contextmanager
 from typing import Iterator
 
+from agent.request_usage import RequestLedger
+
 logger = logging.getLogger(__name__)
 
 # 累加的三项。刻意不包含 cache_creation_input_tokens，理由见模块 docstring。
@@ -61,7 +63,8 @@ def _int_field(usage: object, name: str) -> int:
 class LLMUsageAccumulator:
     """一次采集区间内、按调用方分列的 token 累加器。"""
 
-    def __init__(self) -> None:
+    def __init__(self, run_id=None, phase="agent", sink=None) -> None:
+        self.requests = RequestLedger(run_id, phase, sink)
         self._by_caller: dict[str, dict[str, int]] = {}
 
     def add_message(self, caller_name: str, message: object) -> None:
@@ -117,13 +120,13 @@ _active: contextvars.ContextVar[LLMUsageAccumulator | None] = contextvars.Contex
 )
 
 
-def activate() -> tuple[LLMUsageAccumulator, contextvars.Token]:
+def activate(run_id=None, phase="agent", sink=None) -> tuple[LLMUsageAccumulator, contextvars.Token]:
     """开始采集，返回 (累加器, 供 deactivate 使用的 token)。
 
     语义与 collect_llm_usage() 相同，供本来就有 try/finally 的调用方使用
     （AgentController.run() 最外层已有一个释放浏览器资源的 finally）。
     """
-    accumulator = LLMUsageAccumulator()
+    accumulator = LLMUsageAccumulator(run_id, phase, sink)
     return accumulator, _active.set(accumulator)
 
 
@@ -133,13 +136,13 @@ def deactivate(token: contextvars.Token) -> None:
 
 
 @contextmanager
-def collect_llm_usage() -> Iterator[LLMUsageAccumulator]:
+def collect_llm_usage(run_id=None, phase="agent", sink=None) -> Iterator[LLMUsageAccumulator]:
     """在这个区间内发生的全部 LLM 调用都记进 yield 出来的累加器。
 
     AgentController.run() 为整轮开一个，Eval 层在 Verifier.verify() 外面单独开
     一个：判定开销与任务成本必须分开统计。
     """
-    accumulator, token = activate()
+    accumulator, token = activate(run_id, phase, sink)
     try:
         yield accumulator
     finally:

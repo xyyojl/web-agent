@@ -12,6 +12,7 @@ from agent.chatgpt_auth import API_ROOT, USAGE_URL, access_token
 from agent.config import DEFAULT_ANTHROPIC_MODEL
 from agent.exceptions import LLMProviderStopped
 from agent.llm_client import LLMOutputRetry, LLMProviderRequestError
+from agent.request_usage import current_attempt, observe_prepared_request
 
 _TOOL_NAMESPACE = "web_agent"
 
@@ -117,20 +118,43 @@ def _response_error(status: int | None, payload: object) -> None:
     raise LLMProviderRequestError(f"ChatGPT 请求未完成（{detail or status or 'stream_error'}）")
 
 
+async def _observe_chatgpt_response(response: httpx.Response) -> None:
+    observation = current_attempt()
+    if observation:
+        with observation.exclude_metering_time():
+            observation.response(response.status_code, response.headers.get("x-request-id"))
+
+
 async def _read_response(stream: httpx.Response) -> tuple[dict, StopReason | None]:
+    observation = current_attempt()
     if not stream.is_success:
         await stream.aread()
         try:
             problem = stream.json()
         except ValueError:
             problem = None
+        if observation:
+            with observation.exclude_metering_time():
+                observation.error_metadata(problem, stream.headers.get("x-request-id"))
         _response_error(stream.status_code, problem)
     async for event in _events(stream.aiter_lines()):
         event_type = event.get("type")
+        response = event.get("response")
+        failed = event_type in ("response.failed", "error")
+        if observation:
+            with observation.exclude_metering_time():
+                if failed:
+                    observation.error_metadata(event, stream.headers.get("x-request-id"))
+                elif isinstance(response, dict):
+                    terminal = event_type in ("response.completed", "response.incomplete")
+                    if terminal or response.get("usage") is not None:
+                        observation.native(response, terminal=terminal)
+                    else:
+                        observation.identify(response)
+        if failed:
+            _response_error(None, event.get("response", event))
         if event_type == "response.completed" and isinstance(event.get("response"), dict):
             return event["response"], None
-        if event_type in ("response.failed", "error"):
-            _response_error(None, event.get("response", event))
         if event_type == "response.incomplete":
             response = event.get("response") or {}
             details = response.get("incomplete_details") if isinstance(response, dict) else None
@@ -188,19 +212,32 @@ def _message(response: dict, model: str, stop_reason: StopReason | None) -> Mess
 
 class ChatGPTProvider:
     async def create_message(self, *, timeout: float, **request: object) -> Message:
+        observation = current_attempt()
         body = _request_body(request)
         try:
             token = await asyncio.to_thread(access_token)
-            async with asyncio.timeout(timeout):
-                async with httpx.AsyncClient(timeout=timeout) as client:
+            async with asyncio.timeout(timeout) as deadline:
+                if observation:
+                    observation.transport_deadline = deadline
+                async with httpx.AsyncClient(
+                    timeout=timeout,
+                    event_hooks={"request": [observe_prepared_request], "response": [_observe_chatgpt_response]},
+                ) as client:
                     async with client.stream(
                         "POST", f"{API_ROOT}/responses", json=body,
                         headers={"Authorization": f"Bearer {token}", "Accept": "text/event-stream"},
                     ) as stream:
                         response, stop_reason = await _read_response(stream)
         except (httpx.HTTPError, TimeoutError) as exc:
+            if observation:
+                observation.transport_failed(exc)
             raise LLMProviderRequestError(f"ChatGPT 连接失败（{type(exc).__name__}）") from None
+        finally:
+            if observation:
+                observation.transport_deadline = None
         try:
+            if observation:
+                observation.stage = "convert"
             return _message(response, body["model"], stop_reason)
         except (KeyError, AttributeError, TypeError, ValueError):
             raise LLMOutputRetry("ChatGPT 返回的结果结构无效") from None

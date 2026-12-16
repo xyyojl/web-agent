@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from agent.types import AgentResult, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
 from agent.privacy import extract_sensitive_values, redact_data, redact_text
 from agent.llm_usage import current_accumulator, usage_delta
+from agent.request_usage import protect_identifiers, summarize_requests
 from agent.prompts import neutralize_boundary_tags
 
 # [Y3-2] Trace JSONL schema 版本号。v3 在 v2 的 observation / tool_output
@@ -58,9 +59,21 @@ class TraceLogger:
         self._last_time = time.monotonic()
         # 逐步 token 归因的基准，与 _last_time 同理：record() 时用当前累计值减去
         # 这份快照。主循环开始前不会发生 LLM 调用，初始基准为空。
+        self._last_request_event = 0
+        self._recorded_steps = 0
         self._last_usage_snapshot: dict[str, dict[str, int]] = {}
         # 仅保存在内存中；用于把 LLM 在 plan/reason 等字段里复述的 type 输入替换掉。
         self._sensitive_values: set[str] = set()
+        self._request_fingerprint_key = os.urandom(32)
+
+    def record_request_event(self, event: dict) -> None:
+        """Keep request evidence even when the provider stops before finalization."""
+        path = os.path.join(self.run_dir, "requests.jsonl")
+        safe_event = protect_identifiers(
+            event, fingerprint_key=self._request_fingerprint_key, sensitive_values=self._sensitive_values,
+        )
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(json.dumps(safe_event, ensure_ascii=False) + "\n")
 
     def reset_step_timer(self) -> None:
         """把 duration_ms 的计时基准重置为当前时刻。
@@ -299,7 +312,6 @@ class TraceLogger:
         if accumulator is not None:
             snapshot = accumulator.snapshot()
             llm_usage = usage_delta(snapshot, self._last_usage_snapshot)
-            self._last_usage_snapshot = snapshot
 
         effective_safety = content_safety or obs.get(
             "content_safety", ContentSafetyAssessment(status="clean", signals=[])
@@ -358,6 +370,7 @@ class TraceLogger:
             # 没变，而升版会让 _records_have_complete_v3_evidence 判定全部新 trace
             # 证据不完整。本次改动之前的 trace 没有这一项。
             "llm_usage": llm_usage,
+            "request_event_end": accumulator.requests.persisted_count if accumulator else None,
             "content_safety": effective_safety,
             # --- DS-Y3 新增字段 ---
             "trace_schema_version": _TRACE_SCHEMA_VERSION,
@@ -375,6 +388,11 @@ class TraceLogger:
             f.write(line)
             f.flush()
             os.fsync(f.fileno())
+
+        if accumulator is not None:
+            self._recorded_steps += 1
+            self._last_usage_snapshot = snapshot
+            self._last_request_event = accumulator.requests.persisted_count
 
     def record_safety_event(self, step: int, obs: ObserveResult, trigger: str, evidence: str) -> None:
         """记录在 Planner/Selector 调用前被安全阻断的网页内容事件。"""
@@ -449,6 +467,14 @@ class TraceLogger:
             "llm_usage": result.get("llm_usage"),
             "privacy_redaction_version": _PRIVACY_REDACTION_VERSION,
         }
+        accumulator = current_accumulator()
+        if accumulator is not None:
+            report["llm_usage_tail"] = usage_delta(accumulator.snapshot(), self._last_usage_snapshot)
+            report["request_usage"] = summarize_requests(accumulator.requests.events)
+            report["request_journal_complete"] = accumulator.requests.complete
+            report["recorded_steps"] = self._recorded_steps
+            report["request_tail_start"] = self._last_request_event
+            report["request_tail_end"] = accumulator.requests.persisted_count
         with open(self.report_path, "w", encoding="utf-8") as f:
             json.dump(report, f, ensure_ascii=False, indent=2)
             f.flush()

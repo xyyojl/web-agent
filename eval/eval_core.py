@@ -39,6 +39,9 @@ from agent import (
 )
 from agent.exceptions import LLMProviderStopped
 from agent.llm_usage import collect_llm_usage, totals_of
+from agent.request_usage import (
+    protect_identifiers, summarize_requests, validate_complete_attempts, validate_request_event,
+)
 from agent.privacy import extract_sensitive_values, redact_data, redact_text
 
 logger = logging.getLogger(__name__)
@@ -182,6 +185,8 @@ class CaseOutcome:
     # Verifier 判定期间的 token 用量，按调用方分列。不得并进 agent_result.llm_usage：
     # 判定是评测开销，混进去会让"这条任务花了多少"随 verify_mode 变化。
     verify_llm_usage: dict = field(default_factory=dict)
+    judge_event_count: int | None = None
+    judge_request_usage: dict | None = None
 
     @property
     def succeeded(self) -> bool:
@@ -475,9 +480,15 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
         verifier = Verifier(config)
         # 第二个、与 controller.run() 互不重叠的采集区间（那个已在它自己的
         # finally 里关闭），使 agent 成本与评测开销在源头就分开。
-        with collect_llm_usage() as verify_usage:
-            outcome.verify_result = await verifier.verify(case, agent_result)
-        outcome.verify_llm_usage = verify_usage.snapshot()
+        with collect_llm_usage(
+            controller.tracer.run_id, phase="judge", sink=controller.tracer.record_request_event,
+        ) as verify_usage:
+            try:
+                outcome.verify_result = await verifier.verify(case, agent_result)
+            finally:
+                outcome.verify_llm_usage = verify_usage.snapshot()
+                outcome.judge_event_count = len(verify_usage.requests.events)
+                outcome.judge_request_usage = summarize_requests(verify_usage.requests.events)
     except LLMProviderStopped as exc:
         raise EvalAborted(exc.message) from None
     except Exception as exc:  # 调用方批量任务的最后一道兜底，不能让它向上传播
@@ -1576,6 +1587,76 @@ def render_artifact_summary(
     return "\n".join(lines) + "\n"
 
 
+def _check_metered_steps(trace_dir, report):
+    records = _load_step_records(trace_dir)
+    boundary = 0
+    summed = {}
+    if len(records) != report["recorded_steps"]:
+        raise ValueError("missing steps")
+    for record in records:
+        end = record["request_event_end"]
+        if type(end) is not int or end < boundary:
+            raise ValueError("invalid step boundary")
+        boundary = end
+    if boundary != report["request_tail_start"]:
+        raise ValueError("missing request events")
+    for block in [record["llm_usage"] for record in records] + [report["llm_usage_tail"]]:
+        if not isinstance(block, dict):
+            raise ValueError("invalid usage block")
+        for caller, counts in block.items():
+            bucket = summed.setdefault(caller, {})
+            for field, value in counts.items():
+                bucket[field] = bucket.get(field, 0) + value
+    if summed != report["llm_usage"]:
+        raise ValueError("step and tail usage mismatch")
+
+
+def _validated_journal(trace_dir: str, outcome: CaseOutcome) -> bytes | None:
+    """Verify request evidence and export only protected provider identifiers."""
+    path = os.path.join(trace_dir, "requests.jsonl")
+    try:
+        events = []
+        present = os.path.exists(path)
+        if present:
+            with open(path, encoding="utf-8") as stream:
+                for line in stream:
+                    event = json.loads(line)
+                    validate_request_event(event)
+                    events.append(protect_identifiers(event))
+        with open(os.path.join(trace_dir, "report.json"), encoding="utf-8") as stream:
+            report = json.load(stream)
+        if present or "request_journal_complete" in report:
+            if report["request_journal_complete"] is not True:
+                raise ValueError("incomplete request journal")
+            validate_complete_attempts(events)
+            end = report["request_tail_end"]
+            start = report["request_tail_start"]
+            if type(end) is not int or type(start) is not int or not 0 <= start <= end <= len(events):
+                raise ValueError("invalid journal boundaries")
+            _check_metered_steps(trace_dir, report)
+            for index, event in enumerate(events):
+                phase = "agent" if index < end else "judge"
+                if event["phase"] != phase or event["run_id"] != report["run_id"]:
+                    raise ValueError("unexpected request source")
+            if summarize_requests(events[:end]) != report["request_usage"]:
+                raise ValueError("request totals mismatch")
+            judge_events = events[end:]
+            if outcome.judge_event_count is not None and (
+                len(judge_events) != outcome.judge_event_count
+                or summarize_requests(judge_events) != outcome.judge_request_usage
+            ):
+                raise ValueError("judge request totals mismatch")
+        elif outcome.judge_event_count or any(
+            record.get("request_event_end") is not None for record in _load_step_records(trace_dir)
+        ):
+            raise ValueError("missing request journal and report metadata")
+        if present:
+            return "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in events).encode("utf-8")
+        return None
+    except (ValueError, TypeError, KeyError, AttributeError, OSError, RecursionError):
+        raise ArtifactError("请求日志未通过字段、类型或完整性校验") from None
+
+
 def _archive_case_traces(
     artifact_dir: str,
     all_outcomes: dict[str, list[CaseOutcome]],
@@ -1614,9 +1695,12 @@ def _archive_case_traces(
                 dest_dir = os.path.join(dest_dir, f"run-{outcome.run_index}")
             os.makedirs(dest_dir, exist_ok=True)
 
+            journal = _validated_journal(trace_dir, outcome)
+            if journal is not None:
+                with open(os.path.join(dest_dir, "requests.jsonl"), "wb") as stream:
+                    stream.write(journal)
             for fname in os.listdir(trace_dir):
-                # 只复制 trace.jsonl、report.json 和 *.png 截图
-                if fname == "trace.jsonl" or fname == "report.json" or fname.endswith(".png"):
+                if fname in {"trace.jsonl", "report.json"} or fname.endswith(".png"):
                     src = os.path.join(trace_dir, fname)
                     dst = os.path.join(dest_dir, fname)
                     if os.path.isfile(src):
@@ -1774,3 +1858,4 @@ def _archive_case_traces_preflight(
             disk_outcome = CaseOutcome(case=outcome.case, agent_result=outcome.agent_result, step_records=disk_records)
             if not _has_complete_evidence(disk_outcome):
                 raise ArtifactError(f"--archive-case-traces 指定的 case {label} 的 trace 未通过 v3 完整性/隐私契约预检")
+            _validated_journal(trace_dir, outcome)

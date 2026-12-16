@@ -471,6 +471,7 @@ class AgentController:
         # AgentResult / report.json 里的 task_id / url / duration_s。
         # 这里先给出安全的兜底默认值，避免 _finalize 在 run() 尚未执行
         # （理论上不应发生）时因属性不存在而抛 AttributeError。
+        self._has_run = False
         self._task_id: str | None = None
         self._url: str = ""
         self._run_start_time: float = time.monotonic()
@@ -490,6 +491,12 @@ class AgentController:
         三种预期的失败终止，还是 Planner/Selector/Executor 抛出未预期的
         异常，都能保证浏览器资源被释放，不因异常路径而残留 Chromium 进程。
         """
+        if self._has_run:
+            self.tracer = TraceLogger(base_dir=self.config.trace_dir)
+            self.observer.tracer = self.tracer
+            self.executor.tracer = self.tracer
+            self.executor.observer.tracer = self.tracer
+        self._has_run = True
         self._task_id = task_id
         self._url = url
         self._report_content_safety = None
@@ -503,7 +510,9 @@ class AgentController:
         self._run_start_time = time.monotonic()
         # 整轮的 token 采集区间，在最外层 finally 里关闭。Verifier 由 Eval 层在
         # run() 返回之后调用，天然落在区间外——判定开销不会混进任务成本。
-        self._llm_usage, usage_token = _activate_usage()
+        self._llm_usage, usage_token = _activate_usage(
+            self.tracer.run_id, sink=self.tracer.record_request_event
+        )
 
         history: list[dict] = []
         fail_count = 0
@@ -690,8 +699,8 @@ class AgentController:
                 fail_reason="max_steps_exceeded",
             )
         finally:
-            await self.executor.close()
             _deactivate_usage(usage_token)
+            await self.executor.close()
 
     async def _run_step(
         self,

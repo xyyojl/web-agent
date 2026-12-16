@@ -1310,6 +1310,26 @@ def test_write_artifact_archive_traces_copies_files(tmp_path):
     with open(os.path.join(trace_dir, "step-001.png"), "wb") as f:
         f.write(b"fake png")
 
+    journal = tmp_path / "fake-trace" / "requests.jsonl"
+    event = dict(event="start", run_id="run-1", phase="agent", logical_call_id="a" * 32,
+                 attempt=1, caller="selector", provider="anthropic")
+    from agent.request_usage import summarize_requests
+
+    key = {k: event[k] for k in ("run_id", "phase", "logical_call_id", "attempt")}
+    fingerprint = "hmac-sha256:" + "b" * 64
+    identity = dict(key, event="identity", request_id="req-private", response_id=fingerprint,
+                    returned_model="unregistered-model")
+    finish = dict(key, event="finish", terminal_stage="success", duration_ms=5, image_prepared=False)
+    events = [event, identity, finish]
+    journal.write_text("".join(json.dumps(row) + "\n" for row in events), encoding="utf-8")
+    step = dict(_complete_v3_record(), request_event_end=0, llm_usage={})
+    (journal.parent / "trace.jsonl").write_text(json.dumps(step) + "\n")
+    report = dict(success=True, privacy_redaction_version=1, run_id="run-1", steps=2, recorded_steps=1,
+                  llm_usage={}, llm_usage_tail={},
+                  request_journal_complete=True, request_tail_start=0, request_tail_end=len(events),
+                  request_usage=summarize_requests(events))
+    (journal.parent / "report.json").write_text(json.dumps(report))
+
     artifact_dir = str(tmp_path / "artifact-with-traces")
     config = AgentConfig()
     outcome = _outcome(agent_result=_agent_result(trace_dir=trace_dir), steps_records=[_complete_v3_record()])
@@ -1320,9 +1340,79 @@ def test_write_artifact_archive_traces_copies_files(tmp_path):
 
     # Verify trace files copied
     dest_trace = os.path.join(artifact_dir, "traces", "L01")
+    exported = (tmp_path / "artifact-with-traces/traces/L01/requests.jsonl").read_text()
+    exported_identity = json.loads(exported.splitlines()[1])
+    assert exported_identity["request_id"] is None
+    assert exported_identity["returned_model"] is None
+    assert exported_identity["response_id"] == fingerprint
+    assert summarize_requests(map(json.loads, exported.splitlines())) == report["request_usage"]
     assert os.path.isfile(os.path.join(dest_trace, "trace.jsonl"))
     assert os.path.isfile(os.path.join(dest_trace, "report.json"))
     assert os.path.isfile(os.path.join(dest_trace, "step-001.png"))
+
+
+    corrupt = [event, identity, event]
+    assert summarize_requests(corrupt) == report["request_usage"]
+    journal.write_text("".join(json.dumps(row) + "\n" for row in corrupt))
+    with pytest.raises(ArtifactError, match="请求日志"):
+        write_artifact(str(tmp_path / "corrupt-lifecycle"), all_outcomes, suite_metrics, config, "local", None, ["L01"])
+    journal.write_text("".join(json.dumps(row) + "\n" for row in events))
+
+    report_path = journal.parent / "report.json"
+    for mismatch in ({"recorded_steps": 2}, {"request_tail_start": 1}, {"llm_usage_tail": {"planner": {"calls": 1}}}):
+        report_path.write_text(json.dumps({**report, **mismatch}))
+        with pytest.raises(ArtifactError, match="请求日志"):
+            write_artifact(str(tmp_path / "mismatch"), all_outcomes, suite_metrics, config, "local", None, ["L01"])
+    report_path.write_text(json.dumps({"success": True, "privacy_redaction_version": 1}))
+    with pytest.raises(ArtifactError, match="请求日志"):
+        write_artifact(str(tmp_path / "stale"), all_outcomes, suite_metrics, config, "local", None, ["L01"])
+    report_path.write_text(json.dumps(dict(report, request_journal_complete=False)))
+    with pytest.raises(ArtifactError, match="请求日志"):
+        write_artifact(str(tmp_path / "incomplete"), all_outcomes, suite_metrics, config, "local", None, ["L01"])
+    report_path.write_text(json.dumps(report))
+    judge_events = [dict(event, phase="judge", caller="judge"), dict(finish, phase="judge")]
+    outcome.judge_event_count = len(judge_events)
+    outcome.judge_request_usage = summarize_requests(judge_events)
+    with pytest.raises(ArtifactError, match="请求日志"):
+        write_artifact(str(tmp_path / "no-judge"), all_outcomes, suite_metrics, config, "local", None, ["L01"])
+    with journal.open("a") as stream:
+        stream.write("".join(json.dumps(row) + "\n" for row in judge_events))
+    write_artifact(str(tmp_path / "with-judge"), all_outcomes, suite_metrics, config, "local", None, ["L01"])
+    outcome.judge_event_count = 0
+    outcome.judge_request_usage = summarize_requests([])
+    journal.unlink()
+    with pytest.raises(ArtifactError, match="请求日志"):
+        write_artifact(str(tmp_path / "missing"), all_outcomes, suite_metrics, config, "local", None, ["L01"])
+    for invalid in (event, {"event": "start"}, dict(event, prompt="private"), dict(event, attempt=True)):
+        journal.write_text(json.dumps(invalid), encoding="utf-8")
+        with pytest.raises(ArtifactError, match="请求日志"):
+            write_artifact(str(tmp_path / "invalid"), all_outcomes, suite_metrics, config, "local", None, ["L01"])
+
+
+@pytest.mark.parametrize("source", ["agent", "judge", "legacy"])
+def test_archive_with_legacy_report_checks_for_missing_metered_journal(tmp_path, source):
+    trace_dir = tmp_path / "trace"
+    trace_dir.mkdir()
+    step = _complete_v3_record()
+    if source == "agent":
+        step["request_event_end"] = 0  # The completed step preceded the first request.
+    (trace_dir / "trace.jsonl").write_text(json.dumps(step) + "\n")
+    (trace_dir / "report.json").write_text('{"privacy_redaction_version": 1}')
+    (trace_dir / "step-001.png").write_bytes(b"fake png")
+    outcome = _outcome(agent_result=_agent_result(trace_dir=str(trace_dir)), steps_records=[_complete_v3_record()])
+    if source == "judge":
+        outcome.judge_event_count = 1
+
+    artifact_dir = tmp_path / "artifact"
+    args = (str(artifact_dir), {"local": [outcome]}, {"local": compute_metrics([outcome])},
+            AgentConfig(), "local", None, ["L01"])
+    if source == "legacy":
+        write_artifact(*args)
+        assert (artifact_dir / "traces/L01/trace.jsonl").is_file()
+    else:
+        with pytest.raises(ArtifactError, match="请求日志"):
+            write_artifact(*args)
+        assert not artifact_dir.exists()
 
 
 def test_write_artifact_archive_case_not_found_fails(tmp_path):

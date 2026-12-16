@@ -4,6 +4,7 @@
 互不污染、逐步差分与整轮合计是否恒等。全部用伪造的 Message，不发起任何真实调用。
 """
 
+import asyncio
 import json
 import tempfile
 import types
@@ -307,3 +308,350 @@ def test_trace_usage_is_null_when_nothing_is_collecting():
     tracer = TraceLogger(tempfile.mkdtemp())
     tracer.record(0, _OBS, "plan", _ACTION, _RESULT)
     assert _trace_rows(tracer)[0]["llm_usage"] is None
+
+
+async def test_reimport_two_first_attempts_and_unrecorded_tail(mock_client, tmp_path):
+    from agent.request_usage import summarize_requests
+
+    tracer = TraceLogger(str(tmp_path))
+    mock_client.messages.create.side_effect = [_usage_message(90, 10), _usage_message(80, 20)]
+    client = LLMClient(AgentConfig())
+    with collect_llm_usage(tracer.run_id, sink=tracer.record_request_event) as acc:
+        for step in range(2):
+            await client.call_with_retry(caller_name="ActionSelector", parse_response=_first_text,
+                                         model="m", max_tokens=40, messages=[])
+            if step == 0:
+                tracer.record(step, _OBS, "plan", _ACTION, _RESULT)
+        tracer.write_report("task", {"llm_usage": acc.snapshot()})
+
+    with collect_llm_usage(tracer.run_id, phase="judge", sink=tracer.record_request_event):
+        mock_client.messages.create.side_effect = [_usage_message(10, 3)]
+        await client.call_with_retry(caller_name="LLM Judge", parse_response=_first_text,
+                                     model="m", max_tokens=40, messages=[])
+
+    journal = [json.loads(line) for line in (tmp_path / tracer.run_id / "requests.jsonl").read_text().splitlines()]
+    report = json.loads((tmp_path / tracer.run_id / "report.json").read_text())
+    events = journal[:report["request_tail_end"]]
+    assert events and all(event["phase"] == "agent" for event in events)
+    judge = journal[report["request_tail_end"]:]
+    assert judge and all(event["phase"] == "judge" for event in judge)
+    starts = [e for e in events if e["event"] == "start"]
+    assert len({e["logical_call_id"] for e in starts}) == 2
+    assert [(e["run_id"], e["phase"], e["attempt"], e["caller"]) for e in starts] == [
+        (tracer.run_id, "agent", 1, "selector")] * 2
+    summary = summarize_requests(events)
+    assert summary == summarize_requests(events * 2)
+    assert (summary["attempts"], summary["http_responses"], summary["messages"]) == (2, 2, 2)
+    assert summary["tokens"]["output_tokens"] == {"known_total": 30, "unknown_attempts": 0}
+    assert report["request_usage"] == summary
+    row, = _trace_rows(tracer)
+    boundary = report["request_tail_start"]
+    assert boundary == row["request_event_end"]
+    assert summarize_requests(events[:boundary])["tokens"]["output_tokens"]["known_total"] == 10
+    assert summarize_requests(events[boundary:])["tokens"]["output_tokens"]["known_total"] == 20
+    for key, total in report["llm_usage"]["selector"].items():
+        assert total == row["llm_usage"]["selector"][key] + report["llm_usage_tail"]["selector"][key]
+
+
+async def test_agent_restores_outer_usage_even_if_browser_close_is_cancelled(tmp_path):
+    from agent.agent_controller import AgentController
+
+    controller = AgentController(AgentConfig(trace_dir=str(tmp_path)))
+    controller.executor.open = AsyncMock(return_value={"success": False, "error_msg": "offline fixture"})
+    controller.executor.close = AsyncMock(side_effect=asyncio.CancelledError)
+
+    with collect_llm_usage() as previous:
+        with pytest.raises(asyncio.CancelledError):
+            await controller.run("fixture", "https://example.invalid")
+        assert current_accumulator() is previous
+
+
+async def test_native_sdk_cache_ttl_and_thinking_after_429(mock_client):
+    from agent.request_usage import summarize_requests
+
+    response = httpx.Response(429, request=httpx.Request("POST", "https://example.invalid"),
+                              headers={"request-id": "req-limited"})
+    message = _usage_message(12, 7, 5)
+    message.usage = Usage(input_tokens=12, output_tokens=7, cache_read_input_tokens=5,
+                          cache_creation_input_tokens=3,
+                          cache_creation={"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 2},
+                          output_tokens_details={"thinking_tokens": 4})
+    mock_client.messages.create.side_effect = [
+        anthropic.RateLimitError("limited", response=response, body=None), message,
+    ]
+    with collect_llm_usage("run-judge", phase="judge") as acc, patch("asyncio.sleep", new=AsyncMock()):
+        await LLMClient(AgentConfig()).call_with_retry(caller_name="LLM Judge", parse_response=_first_text,
+                                                       model="m", messages=[], max_tokens=10)
+    events = acc.requests.events
+    assert len({e["logical_call_id"] for e in events}) == 1
+    assert {e["phase"] for e in events} == {"judge"}
+    assert [(e["attempt"], e["request_id"]) for e in events if e["event"] == "http_response"] == [
+        (1, "req-limited"), (2, None)]
+    summary = summarize_requests(events)
+    assert (summary["attempts"], summary["http_responses"], summary["messages"]) == (2, 2, 1)
+    assert acc.snapshot()["judge"]["calls"] == 1
+    for name, count in {"total_input_tokens": 20, "uncached_input_tokens": 12,
+                        "cache_creation_input_tokens": 3, "cache_creation_5m_tokens": 1,
+                        "cache_creation_1h_tokens": 2, "reasoning_tokens": 4}.items():
+        assert summary["tokens"][name] == {"known_total": count, "unknown_attempts": 1}
+
+
+async def test_missing_key_records_local_preparation_failure(monkeypatch):
+    from agent.exceptions import LLMError
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    with collect_llm_usage() as acc, pytest.raises(LLMError):
+        await LLMClient(AgentConfig()).call_with_retry(caller_name="WebPlanner", parse_response=_first_text)
+    finish = acc.requests.events[-1]
+    assert finish["terminal_stage"] == "prepare"
+    assert finish["http_sent"] is False and finish["image_attached"] is False
+    assert acc.snapshot() == {}
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+async def test_sdk_http_boundary_preserves_iterable_and_observes_decode_failure(monkeypatch, malformed):
+    from agent import llm_client
+    from agent.request_usage import summarize_requests
+
+    def serve(request):
+        assert json.loads(request.content)["messages"] == [{"role": "user", "content": "hello"}]
+        headers = {"content-type": "application/json", "request-id": "req-transport"}
+        if malformed:
+            return httpx.Response(200, headers=headers, content=b"{")
+        payload = _usage_message(10, 5).model_dump()
+        payload["usage"]["cache_read_input_tokens"] = False
+        return httpx.Response(200, headers=headers, json=payload)
+
+    # Exercise production client construction, retaining its real event hooks.
+    http_client = anthropic.DefaultAsyncHttpxClient
+    monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient",
+                        lambda **kwargs: http_client(transport=httpx.MockTransport(serve), **kwargs))
+    with collect_llm_usage() as acc:
+        try:
+            call = LLMClient(AgentConfig()).call_with_retry(
+                caller_name="WebPlanner", parse_response=_first_text, model="test", max_tokens=10,
+                messages=iter([{"role": "user", "content": "hello"}]))
+            if malformed:
+                with pytest.raises(json.JSONDecodeError):
+                    await call
+            else:
+                assert await call == "ok"
+        finally:
+            await llm_client._get_shared_anthropic_client().close()
+    responses = [e for e in acc.requests.events if e["event"] == "http_response"]
+    assert [(e["http_status"], e["request_id"]) for e in responses] == [(200, "req-transport")]
+    summary = summarize_requests(acc.requests.events)
+    assert summary["messages"] == (0 if malformed else 1)
+    assert summary["tokens"]["cache_read_input_tokens"]["unknown_attempts"] == 1
+    assert acc.requests.events[-1]["terminal_stage"] == ("response" if malformed else "success")
+
+
+_VALID_ENVELOPE = {"type": "message", "role": "assistant", "id": "msg_test", "model": "test", "content": []}
+
+
+@pytest.mark.parametrize("payload,messages", [
+    ({}, 0),
+    ({"error": {"message": "gateway error"}, "usage": {"output_tokens": 7}}, 0),
+    ({"type": "message", "role": "assistant", "content": [], "usage": {"output_tokens": 7}}, 0),
+    (dict(_VALID_ENVELOPE, content=[None], usage={"output_tokens": 7}), 0),
+    (dict(_VALID_ENVELOPE, content=[{"type": "text"}], usage={"output_tokens": 7}), 0),
+    (dict(_VALID_ENVELOPE, stop_reason={"type": "end_turn"}, usage={"output_tokens": 7}), 0),
+    (dict(_VALID_ENVELOPE, stop_sequence=3, usage={"output_tokens": 7}), 0),
+    (_VALID_ENVELOPE, 1),
+])
+async def test_sdk_message_envelope_count_is_independent_of_legacy_usage(monkeypatch, payload, messages):
+    from agent import llm_client
+    from agent.request_usage import summarize_requests
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    http_client = anthropic.DefaultAsyncHttpxClient
+    monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient", lambda **kwargs: http_client(transport=transport, **kwargs))
+    try:
+        with collect_llm_usage() as acc:
+            message = await LLMClient(AgentConfig()).call_with_retry(
+                caller_name="WebPlanner", parse_response=lambda msg: msg, model="test", max_tokens=10, messages=[],
+            )
+    finally:
+        await llm_client._get_shared_anthropic_client().close()
+
+    assert isinstance(message, Message)  # The SDK accepts these non-message payloads.
+    assert acc.snapshot()["planner"]["calls"] == 1
+    summary = summarize_requests(acc.requests.events)
+    assert (summary["http_responses"], summary["messages"]) == (1, messages)
+    if "usage" in payload:
+        assert summary["tokens"]["output_tokens"] == {"known_total": 7, "unknown_attempts": 0}
+    else:
+        assert summary["tokens"]["output_tokens"] == {"known_total": 0, "unknown_attempts": 1}
+
+
+@pytest.mark.parametrize("redirect_status,method,forwarded_image", [(307, "POST", True), (303, "GET", False)])
+async def test_sdk_preparation_redirect_and_journal_write_error(monkeypatch, tmp_path, redirect_status, method, forwarded_image):
+    from agent import llm_client
+    from agent.request_usage import summarize_requests
+
+    paths = []
+
+    def serve(request):
+        paths.append((request.method, request.url.path))
+        if request.url.path != "/redirected":
+            return httpx.Response(redirect_status, headers={"location": "/redirected"})
+        return httpx.Response(200, json=_usage_message(10, 5).model_dump())
+
+    http_client = anthropic.DefaultAsyncHttpxClient
+    monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient",
+                        lambda **kwargs: http_client(transport=httpx.MockTransport(serve), **kwargs))
+    client = LLMClient(AgentConfig())
+    kwargs = dict(caller_name="ActionSelector", parse_response=_first_text, model="m",
+                  messages=[{"role": "user", "content": ({"type": "image", "source": {
+                      "type": "base64", "media_type": "image/png", "data": "YQ=="}},)}])
+    with collect_llm_usage() as local, pytest.raises(TypeError):
+        await client.call_with_retry(**kwargs)
+    assert not paths
+    local_summary = summarize_requests(local.requests.events)
+    assert local_summary["attempts"] == local_summary["unsent_attempts"] == 1
+    assert all(field["unknown_attempts"] == 0 for field in local_summary["tokens"].values())
+    assert local.requests.events[-1]["http_sent"] is False
+
+    tracer = TraceLogger(str(tmp_path))
+
+    def broken_sink(event):
+        if event["event"] == "http_response":
+            raise OSError("simulated journal write failure")
+        tracer.record_request_event(event)
+
+    try:
+        with collect_llm_usage(tracer.run_id, sink=broken_sink) as acc:
+            assert await client.call_with_retry(max_tokens=10, **kwargs) == "ok"
+            tracer.write_report("task", {"llm_usage": acc.snapshot()})
+            report = json.loads((tmp_path / tracer.run_id / "report.json").read_text())
+            assert report["request_journal_complete"] is False
+            assert report["request_tail_end"] == 1
+            assert len((tmp_path / tracer.run_id / "requests.jsonl").read_text().splitlines()) == 1
+    finally:
+        await llm_client._get_shared_anthropic_client().close()
+    assert len(paths) == 2 and paths[-1] == (method, "/redirected")
+    events = acc.requests.events
+    assert [(e["http_status"], e["image_attached"]) for e in events if e["event"] == "http_response"] == [
+        (redirect_status, True), (200, forwarded_image)]
+    summary = summarize_requests(events * 2)
+    assert (summary["attempts"], summary["attempts_with_response"], summary["http_responses"]) == (1, 1, 2)
+
+
+async def test_sdk_connection_failure_after_redirect_keeps_the_first_response(monkeypatch):
+    from agent import llm_client
+    from agent.exceptions import LLMError
+    from agent.request_usage import summarize_requests
+
+    def serve(request):
+        if request.method == "POST":
+            return httpx.Response(303, headers={"location": "/redirected"})
+        raise httpx.ConnectTimeout("redirect target connection timed out", request=request)
+
+    http_client = anthropic.DefaultAsyncHttpxClient
+    monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient",
+                        lambda **kwargs: http_client(transport=httpx.MockTransport(serve), **kwargs))
+    try:
+        with collect_llm_usage() as acc, pytest.raises(LLMError):
+            await LLMClient(AgentConfig(llm_retry=1)).call_with_retry(
+                caller_name="WebPlanner", parse_response=_first_text, model="test", max_tokens=10, messages=[],
+            )
+    finally:
+        await llm_client._get_shared_anthropic_client().close()
+
+    response, = [event for event in acc.requests.events if event["event"] == "http_response"]
+    assert response["http_status"] == 303 and response["http_sent"] is True
+    finish = acc.requests.events[-1]
+    assert finish["terminal_stage"] == "connect" and "http_sent" not in finish
+    summary = summarize_requests(acc.requests.events)
+    assert (summary["attempts"], summary["http_responses"], summary["unsent_attempts"]) == (1, 1, 0)
+
+
+@pytest.mark.parametrize("failed_event", ["start", "finish"])
+async def test_journal_write_failure_preserves_the_model_result(mock_client, failed_event):
+    from agent.request_usage import summarize_requests
+
+    mock_client.messages.create.return_value = _usage_message(10, 5)
+    accepted_events = []
+
+    def sink(event):
+        if event["event"] == failed_event:
+            raise OSError("journal unavailable")
+        accepted_events.append(event)
+
+    with collect_llm_usage(sink=sink) as acc:
+        result = await LLMClient(AgentConfig()).call_with_retry(caller_name="WebPlanner", parse_response=_first_text)
+    assert result == "ok"
+    mock_client.messages.create.assert_awaited_once()
+    assert not acc.requests.complete
+    assert accepted_events == (acc.requests.events[:-1] if failed_event == "finish" else [])
+    assert acc.requests.events[-1]["terminal_stage"] == "success"
+    summary = summarize_requests(acc.requests.events)
+    assert (summary["attempts"], summary["messages"], summary["unsent_attempts"]) == (1, 1, 0)
+    assert summary["tokens"]["output_tokens"]["known_total"] == 5
+
+
+async def test_sdk_connection_then_body_only_request_id(monkeypatch):
+    from agent import llm_client
+    from agent.exceptions import LLMError
+    from agent.request_usage import summarize_requests
+
+    def serve(request):
+        if not calls:
+            calls.append(request.url.path)
+            raise httpx.ConnectError("mock refusal", request=request)
+        return httpx.Response(429, json={"request_id": "req-body", "error": {"message": "private"}})
+
+    calls = []
+    factory = anthropic.DefaultAsyncHttpxClient
+    monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient",
+                        lambda **kwargs: factory(transport=httpx.MockTransport(serve), **kwargs))
+    try:
+        with collect_llm_usage() as acc, patch("asyncio.sleep", new=AsyncMock()), pytest.raises(LLMError):
+            await LLMClient(AgentConfig(llm_retry=2)).call_with_retry(
+                caller_name="WebPlanner", parse_response=_first_text, model="test", messages=[], max_tokens=10)
+    finally:
+        await llm_client._get_shared_anthropic_client().close()
+    summary = summarize_requests(acc.requests.events)
+    assert summary["unsent_attempts"] == summary["http_responses"] == 1
+    assert any(event.get("request_id") == "req-body" for event in acc.requests.events)
+    assert "private" not in json.dumps(acc.requests.events)
+
+
+def test_sensitive_request_id_is_safe_after_multiple_inputs(tmp_path):
+    from agent.request_usage import validate_request_event
+
+    tracer = TraceLogger(str(tmp_path))
+    tracer.register_sensitive_value("123")
+    tracer.register_sensitive_value("e")
+    tracer.record_request_event(dict(run_id=tracer.run_id, phase="agent", logical_call_id="a" * 32,
+                                     attempt=1, event="identity", request_id="req-123", response_id="pwd:abc"))
+    event = json.loads((tmp_path / tracer.run_id / "requests.jsonl").read_text())
+    assert event["request_id"] is None and event["response_id"] is None
+    validate_request_event(event)
+
+
+async def test_null_sdk_response_does_not_count_as_converted_message(mock_client):
+    from agent.request_usage import summarize_requests
+
+    mock_client.messages.create.return_value = None
+    with collect_llm_usage() as acc:
+        await LLMClient(AgentConfig()).call_with_retry(
+            caller_name="ActionSelector", parse_response=lambda msg: msg, model="test", messages=[], max_tokens=10)
+    assert acc.snapshot()["selector"]["calls"] == 1
+    summary = summarize_requests(acc.requests.events)
+    assert (summary["http_responses"], summary["messages"], summary["unsent_attempts"]) == (0, 0, 0)
+
+
+async def test_request_observer_skips_malformed_block_when_looking_for_images():
+    from agent.request_usage import RequestLedger, measure_attempt, observe_prepared_request
+
+    request = httpx.Request("POST", "https://example.test", json={"messages": [{"content": [
+        {"type": []}, {"type": "image"},
+    ]}]})
+    ledger = RequestLedger()
+    with measure_attempt(ledger, "a" * 32, 1, "selector", "anthropic") as observation:
+        await observe_prepared_request(request)
+        observation.response(200)
+
+    response, = [event for event in ledger.events if event["event"] == "http_response"]
+    assert response["image_attached"] is True

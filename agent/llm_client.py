@@ -17,14 +17,17 @@ WebPlanner / ActionSelector / Verifier（llm_judge 模式）/ browser_tools
 import asyncio
 import logging
 import os
+import uuid
 from typing import Callable, TypeVar, cast
 
 import anthropic
-from anthropic.types import Message
+import httpx
+from anthropic.types import Message, Usage
 
 from agent.config import AgentConfig
 from agent.exceptions import LLMError, LLMProviderStopped
-from agent.llm_usage import record_message
+from agent.llm_usage import current_accumulator, record_message, usage_key_for
+from agent.request_usage import current_attempt, measure_attempt, observe_prepared_request
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +40,30 @@ T = TypeVar("T")
 _shared_anthropic_client: anthropic.AsyncAnthropic | None = None
 
 
+class _MessageEnvelope(Message):
+    """Validate the SDK envelope independently of the provider's usage metadata."""
+
+    usage: Usage | None = None
+
+
+def _is_claude_model_message(message: Message) -> bool:
+    # The SDK can construct loose models from malformed JSON without validation.
+    try:
+        fields = message.model_dump(exclude={"usage"}, warnings=False)
+        envelope = _MessageEnvelope.model_validate(fields, strict=True)
+    except (ValueError, TypeError, RecursionError):
+        return False
+    return bool(envelope.id and envelope.model)
+
+
+async def _observe_anthropic_response(response: httpx.Response) -> None:
+    """httpx has received headers; body reads and SDK decoding can still fail."""
+    observation = current_attempt()
+    if observation is not None:
+        observation.sdk_response = response
+        observation.response(response.status_code, response.headers.get("request-id"))
+
+
 def _get_shared_anthropic_client() -> anthropic.AsyncAnthropic:
     global _shared_anthropic_client
     if _shared_anthropic_client is None:
@@ -46,7 +73,11 @@ def _get_shared_anthropic_client() -> anthropic.AsyncAnthropic:
         # max_retries=0：重试只保留 call_with_retry 这一层。SDK 默认重试 2 次，
         # 两层叠加会让一次逻辑调用最坏发出 9 个 HTTP 请求，而 SDK 那层对
         # llm_usage 的 calls 计数和本模块的日志都不可见。
-        _shared_anthropic_client = anthropic.AsyncAnthropic(max_retries=0)
+        _shared_anthropic_client = anthropic.AsyncAnthropic(
+            max_retries=0, http_client=anthropic.DefaultAsyncHttpxClient(
+                event_hooks={"request": [observe_prepared_request], "response": [_observe_anthropic_response]},
+            ),
+        )
     assert _shared_anthropic_client is not None  # 帮助静态类型检查器收窄为非 Optional
     return _shared_anthropic_client
 
@@ -112,37 +143,61 @@ class LLMClient:
         ChatGPT Provider 会将适用的字段转换为 Responses API 请求。
             timeout 统一取 self._config.llm_timeout，调用方不需要重复传。
         """
-        if self._config.llm_provider == "chatgpt":
-            from agent.chatgpt_provider import ChatGPTProvider
-
-            create_message = ChatGPTProvider().create_message
-        else:
-            create_message = _get_shared_anthropic_client().messages.create
+        provider = self._config.llm_provider
+        accumulator = current_accumulator()
+        ledger = accumulator.requests if accumulator else None
+        logical_id = uuid.uuid4().hex
+        caller = usage_key_for(caller_name) if ledger else None
         max_attempts = max(1, self._config.llm_retry)
         last_exc: Exception | None = None
-
-        # Provider 只把完整的 Message 交给现有解析器。
-        assert "stream" not in create_kwargs, (
-            "LLMClient.call_with_retry() 不支持流式响应（stream=True）"
-        )
 
         for attempt in range(max_attempts):
             will_retry = attempt + 1 < max_attempts
 
             try:
-                raw_message = await create_message(
-                    timeout=self._config.llm_timeout, **create_kwargs
-                )
-                message = cast(Message, raw_message)
-                # 位置必须在 parse_response 之前：输出不可用而被 LLMOutputRetry
-                # 重试掉的调用同样消耗了 token，移到后面会漏记它们。
-                record_message(caller_name, message)
-                if self._config.llm_provider == "chatgpt":
-                    if message.stop_reason == "refusal":
-                        raise LLMOutputRetry("ChatGPT 模型拒绝生成本次结果")
-                    if message.stop_reason == "max_tokens":
-                        raise LLMOutputRetry("ChatGPT 模型输出达到 token 上限，结果被截断")
-                return parse_response(message)
+                with measure_attempt(ledger, logical_id, attempt + 1, caller, provider) as observation:
+                    assert "stream" not in create_kwargs, (
+                        "LLMClient.call_with_retry() 不支持流式响应（stream=True）"
+                    )
+                    if provider == "chatgpt":
+                        from agent.chatgpt_provider import ChatGPTProvider
+
+                        create_message = ChatGPTProvider().create_message
+                    else:
+                        create_message = _get_shared_anthropic_client().messages.create
+                    try:
+                        raw_message = await create_message(
+                            timeout=self._config.llm_timeout, **create_kwargs
+                        )
+                    except anthropic.APIConnectionError as exc:
+                        if observation:
+                            observation.transport_failed(exc.__cause__)
+                        raise
+                    except anthropic.APIStatusError as exc:
+                        if observation and observation.stage != "response":
+                            observation.response(exc.status_code, exc.response.headers.get("request-id"))
+                        raise
+                    finally:
+                        if observation and provider == "anthropic":
+                            observation.read_sdk_response()
+                    message = cast(Message, raw_message)
+                    if observation:
+                        if (provider == "anthropic" and not observation.response_index
+                                and isinstance(message, Message)):
+                            observation.response(request_id=getattr(message, "_request_id", None))
+                            observation.native(message)
+                        if isinstance(message, Message) and (provider == "chatgpt" or _is_claude_model_message(message)):
+                            observation.emit("message", message_received=True)
+                        observation.stage = "parse"
+                    # 位置必须在 parse_response 之前：输出不可用而被 LLMOutputRetry
+                    # 重试掉的调用同样消耗了 token，移到后面会漏记它们。
+                    record_message(caller_name, message)
+                    if self._config.llm_provider == "chatgpt":
+                        if message.stop_reason == "refusal":
+                            raise LLMOutputRetry("ChatGPT 模型拒绝生成本次结果")
+                        if message.stop_reason == "max_tokens":
+                            raise LLMOutputRetry("ChatGPT 模型输出达到 token 上限，结果被截断")
+                    return parse_response(message)
             except (anthropic.APIError, LLMProviderRequestError) as exc:
                 last_exc = exc
                 rate_limited = isinstance(exc, anthropic.RateLimitError) or (
