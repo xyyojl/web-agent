@@ -7,7 +7,7 @@ RateLimitError 重试、parse_response 触发的 LLMOutputRetry 重试、
 from unittest.mock import AsyncMock, patch
 
 import anthropic
-import httpx
+import httpx2
 import pytest
 from anthropic.types import Message, TextBlock, Usage
 
@@ -37,13 +37,13 @@ def _first_text(message: Message) -> str:
 
 
 def _rate_limit_error() -> anthropic.RateLimitError:
-    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
-    response = httpx.Response(429, request=request)
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    response = httpx2.Response(429, request=request)
     return anthropic.RateLimitError("rate limited", response=response, body=None)
 
 
 def _api_error() -> anthropic.APIError:
-    request = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
     return anthropic.APIConnectionError(message="connection failed", request=request)
 
 

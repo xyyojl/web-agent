@@ -18,6 +18,8 @@ cp -n .env.example .env
 
 在 `.env` 中填写 `ANTHROPIC_API_KEY`。默认模型为 `claude-sonnet-4-6`，可用 `WEBAGENT_MODEL` 指定当前凭据可访问的模型。完整配置见 [`.env.example`](.env.example)。
 
+若通过 `ANTHROPIC_BASE_URL` 连接自定义网关，请确认网关支持 `Authorization: Bearer` 鉴权和 `2026-10-21` 版 Messages API。[Anthropic 迁移指南](https://platform.claude.com/docs/en/api/migration-2026-10-21)
+
 也可以用 ChatGPT 账号登录并授权套餐额度，作为本地任务和评测的模型后端。[ChatGPT 接入步骤](docs/usage.md#使用-chatgpt-套餐额度)
 
 启动示例页面，并保持终端运行：

@@ -11,7 +11,7 @@ import types
 from unittest.mock import AsyncMock, patch
 
 import anthropic
-import httpx
+import httpx2
 import pytest
 from anthropic.types import Message, TextBlock, Usage
 
@@ -249,7 +249,7 @@ async def test_client_counts_attempts_whose_output_was_rejected(mock_client):
 
 async def test_failed_http_request_contributes_nothing(mock_client):
     """429 / 5xx 拿不到响应体，也就没有 usage 可计——不存在"算不算"的选择。"""
-    request = httpx.Request("POST", "https://example.invalid/v1/messages")
+    request = httpx2.Request("POST", "https://example.invalid/v1/messages")
     mock_client.messages.create = AsyncMock(
         side_effect=[
             anthropic.APIConnectionError(message="boom", request=request),
@@ -369,7 +369,7 @@ async def test_agent_restores_outer_usage_even_if_browser_close_is_cancelled(tmp
 async def test_native_sdk_cache_ttl_and_thinking_after_429(mock_client):
     from agent.request_usage import summarize_requests
 
-    response = httpx.Response(429, request=httpx.Request("POST", "https://example.invalid"),
+    response = httpx2.Response(429, request=httpx2.Request("POST", "https://example.invalid"),
                               headers={"request-id": "req-limited"})
     message = _usage_message(12, 7, 5)
     message.usage = Usage(input_tokens=12, output_tokens=7, cache_read_input_tokens=5,
@@ -415,17 +415,20 @@ async def test_sdk_http_boundary_preserves_iterable_and_observes_decode_failure(
 
     def serve(request):
         assert json.loads(request.content)["messages"] == [{"role": "user", "content": "hello"}]
+        assert request.headers["anthropic-version"] == "2026-10-21"
+        assert request.headers["authorization"] == "Bearer test-key"
+        assert "x-api-key" not in request.headers
         headers = {"content-type": "application/json", "request-id": "req-transport"}
         if malformed:
-            return httpx.Response(200, headers=headers, content=b"{")
+            return httpx2.Response(200, headers=headers, content=b"{")
         payload = _usage_message(10, 5).model_dump()
         payload["usage"]["cache_read_input_tokens"] = False
-        return httpx.Response(200, headers=headers, json=payload)
+        return httpx2.Response(200, headers=headers, json=payload)
 
     # Exercise production client construction, retaining its real event hooks.
     http_client = anthropic.DefaultAsyncHttpxClient
     monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient",
-                        lambda **kwargs: http_client(transport=httpx.MockTransport(serve), **kwargs))
+                        lambda **kwargs: http_client(transport=httpx2.MockTransport(serve), **kwargs))
     with collect_llm_usage() as acc:
         try:
             call = LLMClient(AgentConfig()).call_with_retry(
@@ -463,7 +466,7 @@ async def test_sdk_message_envelope_count_is_independent_of_legacy_usage(monkeyp
     from agent import llm_client
     from agent.request_usage import summarize_requests
 
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    transport = httpx2.MockTransport(lambda request: httpx2.Response(200, json=payload))
     http_client = anthropic.DefaultAsyncHttpxClient
     monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient", lambda **kwargs: http_client(transport=transport, **kwargs))
     try:
@@ -494,12 +497,12 @@ async def test_sdk_preparation_redirect_and_journal_write_error(monkeypatch, tmp
     def serve(request):
         paths.append((request.method, request.url.path))
         if request.url.path != "/redirected":
-            return httpx.Response(redirect_status, headers={"location": "/redirected"})
-        return httpx.Response(200, json=_usage_message(10, 5).model_dump())
+            return httpx2.Response(redirect_status, headers={"location": "/redirected"})
+        return httpx2.Response(200, json=_usage_message(10, 5).model_dump())
 
     http_client = anthropic.DefaultAsyncHttpxClient
     monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient",
-                        lambda **kwargs: http_client(transport=httpx.MockTransport(serve), **kwargs))
+                        lambda **kwargs: http_client(transport=httpx2.MockTransport(serve), **kwargs))
     client = LLMClient(AgentConfig())
     kwargs = dict(caller_name="ActionSelector", parse_response=_first_text, model="m",
                   messages=[{"role": "user", "content": ({"type": "image", "source": {
@@ -544,12 +547,12 @@ async def test_sdk_connection_failure_after_redirect_keeps_the_first_response(mo
 
     def serve(request):
         if request.method == "POST":
-            return httpx.Response(303, headers={"location": "/redirected"})
-        raise httpx.ConnectTimeout("redirect target connection timed out", request=request)
+            return httpx2.Response(303, headers={"location": "/redirected"})
+        raise httpx2.ConnectTimeout("redirect target connection timed out", request=request)
 
     http_client = anthropic.DefaultAsyncHttpxClient
     monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient",
-                        lambda **kwargs: http_client(transport=httpx.MockTransport(serve), **kwargs))
+                        lambda **kwargs: http_client(transport=httpx2.MockTransport(serve), **kwargs))
     try:
         with collect_llm_usage() as acc, pytest.raises(LLMError):
             await LLMClient(AgentConfig(llm_retry=1)).call_with_retry(
@@ -598,13 +601,13 @@ async def test_sdk_connection_then_body_only_request_id(monkeypatch):
     def serve(request):
         if not calls:
             calls.append(request.url.path)
-            raise httpx.ConnectError("mock refusal", request=request)
-        return httpx.Response(429, json={"request_id": "req-body", "error": {"message": "private"}})
+            raise httpx2.ConnectError("mock refusal", request=request)
+        return httpx2.Response(429, json={"request_id": "req-body", "error": {"message": "private"}})
 
     calls = []
     factory = anthropic.DefaultAsyncHttpxClient
     monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient",
-                        lambda **kwargs: factory(transport=httpx.MockTransport(serve), **kwargs))
+                        lambda **kwargs: factory(transport=httpx2.MockTransport(serve), **kwargs))
     try:
         with collect_llm_usage() as acc, patch("asyncio.sleep", new=AsyncMock()), pytest.raises(LLMError):
             await LLMClient(AgentConfig(llm_retry=2)).call_with_retry(
@@ -645,7 +648,7 @@ async def test_null_sdk_response_does_not_count_as_converted_message(mock_client
 async def test_request_observer_skips_malformed_block_when_looking_for_images():
     from agent.request_usage import RequestLedger, measure_attempt, observe_prepared_request
 
-    request = httpx.Request("POST", "https://example.test", json={"messages": [{"content": [
+    request = httpx2.Request("POST", "https://example.test", json={"messages": [{"content": [
         {"type": []}, {"type": "image"},
     ]}]})
     ledger = RequestLedger()

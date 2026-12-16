@@ -12,6 +12,7 @@ import time
 import uuid
 
 import httpx
+import httpx2
 
 from agent.privacy import redact_text
 
@@ -102,7 +103,7 @@ def _content_has_image(content):
     return False
 
 
-async def observe_prepared_request(request: httpx.Request):
+async def observe_prepared_request(request: httpx.Request | httpx2.Request):
     """Inspect only the serialized body; SDK input iterators must remain untouched."""
     observation = current_attempt()
     if observation is None:
@@ -119,7 +120,7 @@ async def observe_prepared_request(request: httpx.Request):
                 observation.image = False
                 return
             body = json.loads(content)
-        except (ValueError, httpx.RequestNotRead, RecursionError):
+        except (ValueError, httpx.RequestNotRead, httpx2.RequestNotRead, RecursionError):
             observation.image = None
             return
         messages = body.get("messages", body.get("input")) if isinstance(body, dict) else None
@@ -140,7 +141,7 @@ class RequestAttempt:
         self.response_index = 0
         self.snapshot_index = 0
         self.last_stream = None
-        self.sdk_response: httpx.Response | None = None
+        self.sdk_response: httpx2.Response | None = None
         self.transport_deadline: asyncio.Timeout | None = None
         self.emit("start", caller=caller, provider=provider)
 
@@ -163,8 +164,12 @@ class RequestAttempt:
 
     def transport_failed(self, error):
         if self.stage == "request" and isinstance(
-            error, (httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ConnectError,
-                    httpx.ProxyError, httpx.UnsupportedProtocol)
+            error, (
+                httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ConnectError,
+                httpx.ProxyError, httpx.UnsupportedProtocol,
+                httpx2.PoolTimeout, httpx2.ConnectTimeout, httpx2.ConnectError,
+                httpx2.ProxyError, httpx2.UnsupportedProtocol,
+            )
         ):
             self.stage = "connect"
 
@@ -218,7 +223,7 @@ class RequestAttempt:
             return
         try:
             payload = response.json()
-        except (ValueError, httpx.ResponseNotRead, RecursionError):
+        except (ValueError, httpx2.ResponseNotRead, RecursionError):
             return
         if isinstance(payload, dict):
             if response.is_success:

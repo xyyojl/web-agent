@@ -393,7 +393,7 @@ class Verifier:
             f"预期输出: {_stringify(case['expected_output'])}\n"
             f"实际输出: {_stringify(result['output'])}\n"
         )
-        messages: list[MessageParam] = [MessageParam(role="user", content=prompt)]
+        messages: list[MessageParam] = [{"role": "user", "content": prompt}]
 
         def _parse_judge(message: Message) -> dict:
             # 以下都是"API 调用成功，但输出内容有格式问题"的场景：

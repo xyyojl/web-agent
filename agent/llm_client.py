@@ -21,7 +21,7 @@ import uuid
 from typing import Callable, TypeVar, cast
 
 import anthropic
-import httpx
+import httpx2
 from anthropic.types import Message, Usage
 
 from agent.config import AgentConfig
@@ -56,8 +56,8 @@ def _is_claude_model_message(message: Message) -> bool:
     return bool(envelope.id and envelope.model)
 
 
-async def _observe_anthropic_response(response: httpx.Response) -> None:
-    """httpx has received headers; body reads and SDK decoding can still fail."""
+async def _observe_anthropic_response(response: httpx2.Response) -> None:
+    """Record headers before body reads and SDK decoding can fail."""
     observation = current_attempt()
     if observation is not None:
         observation.sdk_response = response
