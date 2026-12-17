@@ -185,3 +185,31 @@ def test_committed_chart_has_no_overflowing_text():
         if _text_px(t, 12.5) > usable
     ]
     assert not over, f"这些副标题行会被静默截断（可用 {usable}px）：{over}"
+
+
+def test_step2_fully_unscored_level_uses_archived_verdict_after_redaction():
+    record = _record("L05", "L1", False, run_index=1)
+    record.update(verify_mode="llm_judge", judge_status="unavailable", score_exclusion="judge_unavailable")
+    record["agent_result"]["success"] = True
+    record["verify_result"]["status"] = "un[REDACTED:browser_type_input]vailable"
+    series = compute_level_series(_outcomes_from_results({"cases": [record, {**record, "run_index": 2}]}))
+    assert (series[0]["success"], series[0]["total"], series[0]["stable"], series[0]["case_count"]) == (0, 0, 0, 0)
+    svg = render_svg(series, {"generated_at": "2026-12-16T00:00:00+00:00", "run_count": 2}, "test")
+    assert ">N/A</text>" in svg
+    assert "0/0 条计分轮均通过" in svg
+    mixed = compute_level_series(_outcomes_from_results({"cases": [record, _record("L01", "L1", True)]}))
+    assert (mixed[0]["case_count"], mixed[0]["scope_case_count"]) == (1, 2)
+    assert "本地自建 2 条" in _scope_note(mixed, None)
+    assert mixed[0]["judge_unscored"] == 1
+    assert "Judge 无法判定 1 次" in render_svg(
+        mixed, {"generated_at": "2026-12-16T00:00:00+00:00", "run_count": 1}, "test",
+    )
+
+
+def test_step2_chart_discloses_public_suite_without_scored_runs():
+    public = _record("P01", "L1", False, suite="public")
+    public.update(verify_mode="llm_judge", judge_status="unavailable", score_exclusion="judge_unavailable")
+    public["agent_result"]["success"] = True
+    outcomes = _outcomes_from_results({"cases": [_record("L01", "L1", True), public]})
+    note = _scope_note(compute_level_series(outcomes), compute_suite_tally(outcomes, "public"))
+    assert "公开网站 1 条（N/A）" in note

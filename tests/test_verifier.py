@@ -346,6 +346,7 @@ def test_deep_compare_string_whitespace_trimmed():
 
 # ---------- llm_judge (mocked LLM) ----------
 
+_VALID_JUDGE_TEXT = {"type": "text", "text": '{"success":true,"reason":"ok","confidence":1}'}
 def _make_message(text: str) -> Message:
     return Message(
         id="msg_1",
@@ -461,3 +462,50 @@ def test_verify_mode_audit_no_strict_task_with_contains():
         "verify_mode audit failures (see eval/cases/verify_mode_audit.md):\n"
         + "\n".join(violations)
     )
+
+
+@pytest.mark.parametrize("malformed", [
+    {}, {"content": None}, {"content": [{"type": "text"}]}, b"{",
+    b'{"reason":"\xff"}', b'{"unexpected":' + b"9" * 5000 + b"}",
+    {"content": [123, _VALID_JUDGE_TEXT]},
+    {"content": [{"type": "tool_use", "id": "tool_1", "name": "unexpected", "input": {}}, _VALID_JUDGE_TEXT]},
+    {"content": [{"type": "text", "text": '{"success":true,"reason":"ok","confidence":' + "9" * 5000 + "}"}]},
+])
+@pytest.mark.parametrize("recover", [False, True])
+async def test_step2_malformed_anthropic_response_retries(monkeypatch, malformed, recover):
+    import anthropic
+    import httpx2
+
+    from agent import llm_client
+    from agent.llm_usage import collect_llm_usage
+    from agent.request_usage import summarize_requests
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "mock-key")
+    monkeypatch.setattr(llm_client, "_shared_anthropic_client", None)
+    monkeypatch.setattr(llm_client.asyncio, "sleep", AsyncMock())
+    factory = anthropic.DefaultAsyncHttpxClient
+    envelope = {"id": "msg_test", "model": "test", "role": "assistant", "type": "message",
+                "usage": {"output_tokens": 7}}
+    if isinstance(malformed, bytes):
+        bad_response = httpx2.Response(200, headers={"Content-Type": "application/json"}, content=malformed)
+    else:
+        bad_response = httpx2.Response(200, json={**envelope, **malformed})
+    good_response = httpx2.Response(200, json={
+        **envelope,
+        "content": [{"type": "thinking", "thinking": "test", "signature": "stub"}, _VALID_JUDGE_TEXT],
+    })
+    responses = iter([bad_response, good_response if recover else bad_response])
+    transport = httpx2.MockTransport(lambda request: next(responses))
+    monkeypatch.setattr(anthropic, "DefaultAsyncHttpxClient", lambda **options: factory(transport=transport, **options))
+    verifier = Verifier(AgentConfig(llm_retry=2))
+    with collect_llm_usage() as usage:
+        try:
+            result = await verifier.verify(_case(verify_mode="llm_judge"), _agent_result(output="hello"))
+        finally:
+            await llm_client._shared_anthropic_client.close()
+
+    assert result["status"] == ("passed" if recover else "unparseable")
+    summary = summarize_requests(usage.requests.events)
+    assert summary["attempts"] == 2
+    unknown = 2 - int(recover) if isinstance(malformed, bytes) else 0
+    assert summary["tokens"]["output_tokens"] == {"known_total": 7 * (2 - unknown), "unknown_attempts": unknown}

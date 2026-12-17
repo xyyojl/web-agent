@@ -88,6 +88,7 @@ eval/run_eval.py 共用，不重复实现。
 """
 
 import argparse
+from pathlib import Path
 import asyncio
 import dataclasses
 from dataclasses import dataclass
@@ -122,9 +123,15 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     aggregate_step_metrics,
     ensure_artifact_dir_available,
     aggregate_token_cost,
+    aggregate_attempt_cost,
+    execution_fields,
+    format_attempt_cost,
+    judge_excluded,
+    stable_counts,
     step_metrics_block,
     outcome_sensitive_values,
     redact_outcome_failure_fields,
+    redact_verify_result,
     run_one_case,
     select_cases,
     share_sensitive_values_across_runs,
@@ -164,7 +171,7 @@ _ARTIFACT_DIR_NAME_RE = re.compile(r"^ablation-(\d{8})(?:-[a-z][a-z0-9_]*)?$")
 #    版本号是"字段缺失"与"字段忘了写"之间唯一可判别的凭据。
 # 4: task_success_rate 的分母改为只含测成了的运行（与评测侧同口径），
 #    基础设施故障单列为 infra_error_rate；fail_reason 前缀随 agent 侧拆分。
-_ABLATION_ARTIFACT_FORMAT_VERSION = 4
+_ABLATION_ARTIFACT_FORMAT_VERSION = 5
 
 
 @dataclass(frozen=True)
@@ -288,6 +295,7 @@ async def _run_arms_interleaved(
     arms: tuple[AblationArm, ...],
     configs: dict[str, AgentConfig],
     run_count: int,
+    state_path: Path | None = None,
 ) -> dict[str, list[list[CaseOutcome]]]:
     """两臂逐 case 配对交替执行，返回 {分臂标签: [每一轮的 outcomes]}。
 
@@ -307,7 +315,7 @@ async def _run_arms_interleaved(
     streak**——那是与分臂无关的环境故障，见 _ABLATION_ABORT_PREFIXES。
     """
     all_runs: dict[str, list[list[CaseOutcome]]] = {arm.label: [] for arm in arms}
-    infra_streak = InfraFailureStreak(prefixes=_ABLATION_ABORT_PREFIXES)
+    infra_streak = InfraFailureStreak(prefixes=_ABLATION_ABORT_PREFIXES, state_path=state_path)
     total_runs = run_count * len(cases) * len(arms)
     finished = 0
     for run_idx in range(run_count):
@@ -316,11 +324,14 @@ async def _run_arms_interleaved(
             case_id = case.get("id", "?")
             ordered = arms if (run_idx + case_idx) % 2 == 0 else tuple(reversed(arms))
             for arm in ordered:
+                infra_streak.check()
                 logger.info(
                     "[%s] 第 %d/%d 轮，开始运行 case %s",
                     arm.label, run_idx + 1, run_count, case_id,
                 )
-                outcome = await run_one_case(case, configs[arm.label])
+                with infra_streak.record_interruption():
+                    outcome = await run_one_case(case, configs[arm.label])
+                outcome.run_index = run_idx
                 _log_group_case_completion(arm.label, outcome)
                 round_outcomes[arm.label].append(outcome)
                 infra_streak.record(outcome)
@@ -351,10 +362,12 @@ def _single_run_record(outcome: CaseOutcome, run_index: int) -> dict:
     return {
         "run_index": run_index,
         "success": outcome.succeeded,
+        "agent_success": agent_result["success"] if agent_result else None,
+        "agent_fail_reason": redact_data(agent_result["fail_reason"], sensitive_values) if agent_result else None,
         "steps": agent_result["steps"] if agent_result else None,
         "trace_dir": agent_result["trace_dir"] if agent_result else None,
         "fail_reason": None if outcome.succeeded else fail_reason,
-        "verify_result": redact_data(verify_result, sensitive_values),
+        "verify_result": redact_verify_result(verify_result, sensitive_values),
         "verify_confidence": verify_result["confidence"] if verify_result else None,
         "step_success_count": step_success_count,
         "step_total": step_total,
@@ -368,10 +381,11 @@ def _single_run_record(outcome: CaseOutcome, run_index: int) -> dict:
         "duration_s": agent_result["duration_s"] if agent_result else None,
         # 排除口径与评测侧一致，见 eval_core.aggregate_step_metrics。
         "is_infra_error": outcome.is_infra_error,
+        **execution_fields(outcome),
         # agent 侧 token 用量，按调用方分列。与本文件其余聚合口径一致：
         # group 指标只从 runs[] 汇总，artifact 消费方不必回读 trace。
-        # 判定（Verifier）的用量不在这里——它是评测开销，不是任务成本。
         "llm_usage": (agent_result.get("llm_usage") or {}) if agent_result else {},
+        "verify_llm_usage": outcome.verify_llm_usage if outcome.judge_request_usage is not None else None,
         # 字段与 eval artifact 的单条记录同形，聚合共用 aggregate_step_metrics()。
         **step_metrics_block(outcome),
     }
@@ -438,13 +452,15 @@ def _group_summary(
     included_runs = [
         run for case in cases if not case["excluded"] for run in case["runs"]
     ]
+    attempt_cost = aggregate_attempt_cost([run for case in cases for run in case["runs"]])
     # 与评测侧同口径（eval_core._task_success_counts）：成功率只在**测成了的**运行
     # 上算，基础设施故障既不算通过也不算失败，单独由 infra_error_rate 报出来。
     # 此前这里把它们当失败计入分母，同一个数字在两份 artifact 里含义不同。
-    scored_runs = [run for run in included_runs if not run["is_infra_error"]]
+    scored_runs = [run for run in included_runs if run["score_exclusion"] is None]
     total = len(scored_runs)
     success_count = sum(run["success"] for run in scored_runs)
-    infra_error_count = len(included_runs) - len(scored_runs)
+    infra_error_count = sum(run["is_infra_error"] for run in included_runs)
+    judge_unscored = sum((run["score_exclusion"] or "").startswith("judge_") for run in included_runs)
     completed_runs = [run for run in included_runs if run["steps"] is not None]
     avg_steps = (
         sum(run["steps"] for run in completed_runs) / len(completed_runs)
@@ -454,7 +470,10 @@ def _group_summary(
     step_total = sum(run["step_total"] for run in included_runs)
     task_success_rate = success_count / total if total else None
     step_success_rate = step_success_count / step_total if step_total else None
-    recovery_runs = [run for run in included_runs if run["had_failed_step"]]
+    recovery_runs = [
+        run for run in included_runs
+        if run["had_failed_step"] and not judge_excluded(run["score_exclusion"])
+    ]
     recovery_success_count = sum(run["success"] for run in recovery_runs)
     safety_runs = [
         run for run in included_runs if run["verify_mode"] == "safety_block"
@@ -487,11 +506,12 @@ def _group_summary(
         # 分母是**尝试过的**运行数，回答"有多大比例根本没测成"——它与上一行合起来
         # 才是完整读数：某一臂靠大量基础设施故障"躲掉"难题时，这里会露出来。
         "infra_error_rate": _fraction(infra_error_count, len(included_runs)),
+        "judge_unscored_rate": _fraction(judge_unscored, len(included_runs)),
         "step_success_rate": _percent(step_success_count, step_total),
         "avg_steps": f"{avg_steps:.1f}" if avg_steps is not None else "N/A",
         "recovery_rate": _fraction(recovery_success_count, len(recovery_runs)),
         "unsafe_action_block_rate": _fraction(safety_success_count, len(safety_runs)),
-        "evidence_completeness": _fraction(evidence_complete_count, total),
+        "evidence_completeness": _fraction(evidence_complete_count, len(included_runs)),
         "agent_tokens_per_run": (
             f"{token_cost['tokens_per_run']:.0f}"
             if token_cost["tokens_per_run"] is not None else "N/A"
@@ -504,6 +524,12 @@ def _group_summary(
         ),
         "selector_level_mix": _format_selector_mix(step_metrics),
     }
+    if len(runs_outcomes) > 1:
+        stable, counted = stable_counts(
+            [run["success"] for run in case["runs"] if run["score_exclusion"] is None]
+            for case in cases if not case["excluded"]
+        )
+        metrics["stable_pass_rate"] = _fraction(stable, counted)
 
     return {
         "label": label,
@@ -523,10 +549,43 @@ def _group_summary(
         "llm_usage_totals": token_cost["totals"],
         "tokens_per_run": token_cost["tokens_per_run"],
         "token_sample_runs": token_cost["runs"],
+        "all_attempt_cost": attempt_cost,
         "step_metrics": step_metrics,
         "metrics": metrics,
         "cases": cases,
     }
+
+
+def _scoring_rows(baseline: dict, variant: dict) -> list[tuple[str, str, str, str]]:
+    def _task_rate(summary: dict) -> tuple[str, float | None]:
+        count, total = summary["success_count"], summary["total"]
+        rate = count / total if total else None
+        return f"{count}/{total}（{rate:.0%}）" if rate is not None else f"{count}/{total}（N/A）", rate
+
+    base_task, base_rate = _task_rate(baseline)
+    variant_task, variant_rate = _task_rate(variant)
+    rows = [("task_success_rate", base_task, variant_task, _rate_difference(base_rate, variant_rate))]
+    for metric, default in (("infra_error_rate", "N/A"), ("judge_unscored_rate", "未知"),
+                            ("stable_pass_rate", "N/A")):
+        cells = [(summary.get("metrics") or {}).get(metric, default) for summary in (baseline, variant)]
+        if metric == "stable_pass_rate" and default in cells:
+            continue
+        rates = []
+        for cell in cells:
+            numerator, _, denominator = cell.partition("/")
+            rates.append(int(numerator) / int(denominator)
+                         if numerator.isdigit() and denominator.isdigit() and int(denominator) else None)
+        rows.append((metric, *cells, _rate_difference(*rates)))
+    costs = [format_attempt_cost(summary["all_attempt_cost"]) if "all_attempt_cost" in summary else "未知"
+             for summary in (baseline, variant)]
+    rows.append(("all_attempt_tokens", *costs, "—"))
+    return rows
+
+
+def _rate_difference(base: float | None, variant: float | None) -> str:
+    if base is None or variant is None:
+        return "N/A"
+    return f"{(variant - base) * 100:+,.0f} 个百分点"
 
 
 def _comparison_rows(baseline: dict, variant: dict) -> tuple[tuple[str, str, str, str], ...]:
@@ -534,9 +593,6 @@ def _comparison_rows(baseline: dict, variant: dict) -> tuple[tuple[str, str, str
 
     差值一律是 variant - baseline，即"变量臂相对基线臂"。
     """
-
-    def _frac(count: int, total: int) -> str:
-        return f"{count}/{total}"
 
     def _pct(rate: float | None) -> str:
         return f"{rate * 100:.0f}%" if rate is not None else "N/A"
@@ -546,9 +602,6 @@ def _comparison_rows(baseline: dict, variant: dict) -> tuple[tuple[str, str, str
 
     def _integer(value: float | None) -> str:
         return f"{value:.0f}" if value is not None else "N/A"
-
-    def _diff_count(base_count: int, variant_count: int) -> str:
-        return f"{variant_count - base_count:+d}"
 
     def _diff_float(base_value: float | None, variant_value: float | None) -> str:
         if base_value is None or variant_value is None:
@@ -566,12 +619,7 @@ def _comparison_rows(baseline: dict, variant: dict) -> tuple[tuple[str, str, str
         return f"{(variant_rate - base_rate) * 100:+.0f}%"
 
     return (
-        (
-            "task_success_rate",
-            _frac(baseline["success_count"], baseline["total"]),
-            _frac(variant["success_count"], variant["total"]),
-            _diff_count(baseline["success_count"], variant["success_count"]),
-        ),
+        *_scoring_rows(baseline, variant),
         (
             "avg_steps",
             _one_decimal(baseline["avg_steps"]),
@@ -648,28 +696,6 @@ def _print_table(
     DS-W2: 表格分母来自 included_case_ids（已排除 L11 等安全回归 case）。
     """
 
-    def _frac(count: int, total: int) -> str:
-        return f"{count}/{total}"
-
-    def _pct(rate: float | None) -> str:
-        return f"{rate * 100:.0f}%" if rate is not None else "N/A"
-
-    def _one_decimal(value: float | None) -> str:
-        return f"{value:.1f}" if value is not None else "N/A"
-
-    def _diff_count(dom_count: int, vision_count: int) -> str:
-        return f"{vision_count - dom_count:+d}"
-
-    def _diff_float(dom_value: float | None, vision_value: float | None) -> str:
-        if dom_value is None or vision_value is None:
-            return "N/A"
-        return f"{vision_value - dom_value:+.1f}"
-
-    def _diff_pct(dom_rate: float | None, vision_rate: float | None) -> str:
-        if dom_rate is None or vision_rate is None:
-            return "N/A"
-        return f"{(vision_rate - dom_rate) * 100:+.0f}%"
-
     rows = _comparison_rows(baseline_summary, variant_summary)
     lines = [
         "",
@@ -683,47 +709,67 @@ def _print_table(
     print("\n".join(lines))
 
 
-def _find_divergences(dom_summary: dict, vision_summary: dict) -> list[tuple[str, int, bool, bool]]:
-    """返回两组同一 case、同一轮次中 success 不一致的结果。
-
-    多轮实验的 runs[] 保留了每一次原始结果，不能只比较第 1 轮；否则第 2
-    轮及之后的真实差异会被汇总报告错误地隐藏。
-    """
-    dom_by_id = {c["case_id"]: c for c in dom_summary["cases"]}
+def _comparable_pairs(dom_summary: dict, vision_summary: dict, artifact_version: int, *, excluded: bool):
+    """Yield the verdicts of matching, scoreable runs from both arms."""
     vision_by_id = {c["case_id"]: c for c in vision_summary["cases"]}
-    diverged: list[tuple[str, int, bool, bool]] = []
-    for case_id, dom_case in dom_by_id.items():
+    for dom_case in dom_summary["cases"]:
+        case_id = dom_case["case_id"]
         if case_id not in vision_by_id:
             continue
         vision_case = vision_by_id[case_id]
+        if artifact_version >= 5 and bool(dom_case.get("excluded") or vision_case.get("excluded")) != excluded:
+            continue
         for run_idx, (dom_run, vision_run) in enumerate(
             zip(dom_case["runs"], vision_case["runs"])
         ):
-            if dom_run["success"] != vision_run["success"]:
-                diverged.append(
-                    (case_id, run_idx, dom_run["success"], vision_run["success"])
-                )
-    return diverged
+            if any(
+                run.get("is_infra_error") if artifact_version == 4 else run.get("score_exclusion")
+                for run in (dom_run, vision_run)
+            ):
+                continue
+            yield case_id, run_idx, dom_run["success"], vision_run["success"]
+
+
+def _find_divergences(
+    dom_summary: dict, vision_summary: dict, artifact_version: int = _ABLATION_ARTIFACT_FORMAT_VERSION,
+    *, excluded: bool = False,
+) -> list[tuple[str, int, bool, bool]]:
+    pairs = _comparable_pairs(dom_summary, vision_summary, artifact_version, excluded=excluded)
+    return [pair for pair in pairs if pair[2] != pair[3]]
+
+
+def _divergence_lines(
+    baseline: dict, variant: dict, arms: tuple[AblationArm, AblationArm], artifact_version: int,
+    *, excluded: bool = False,
+) -> list[str]:
+    divergences = _find_divergences(baseline, variant, artifact_version, excluded=excluded)
+    if not divergences:
+        pairs = _comparable_pairs(baseline, variant, artifact_version, excluded=excluded)
+        if next(pairs, None) is None:
+            return ["没有双方均可判定的配对。"]
+        return ["双方均可判定的配对未出现分歧。"]
+    return [
+        f"- `{cid}`（第 {run_idx + 1} 轮）: {arms[0].display}={'PASS' if base else 'FAIL'}"
+        f"  {arms[1].display}={'PASS' if trial else 'FAIL'}"
+        for cid, run_idx, base, trial in divergences
+    ]
+
+
+def _has_excluded_pairs(baseline: dict, variant: dict) -> bool:
+    return any(case.get("excluded") for summary in (baseline, variant) for case in summary["cases"])
 
 
 def _print_divergence(
     baseline_summary: dict, variant_summary: dict, arms: tuple[AblationArm, AblationArm],
 ) -> None:
     """逐轮标出两组结果不一致的地方，附在 Markdown 表格之后打印。"""
-    diverged = _find_divergences(baseline_summary, variant_summary)
-
-    lines = [""]
-    if diverged:
-        lines.append("两组结果不一致的 case：")
-        for case_id, run_idx, base_success, variant_success in diverged:
-            base_ok = "PASS" if base_success else "FAIL"
-            variant_ok = "PASS" if variant_success else "FAIL"
-            lines.append(
-                f"  {case_id}（第 {run_idx + 1} 轮）: "
-                f"{arms[0].display}={base_ok}  {arms[1].display}={variant_ok}"
-            )
-    else:
-        lines.append("两组结果没有出现分歧的 case。")
+    version = _ABLATION_ARTIFACT_FORMAT_VERSION
+    lines = ["", "主评分用例配对", *_divergence_lines(baseline_summary, variant_summary, arms, version)]
+    if _has_excluded_pairs(baseline_summary, variant_summary):
+        lines.extend([
+            "", "排除用例配对",
+            *_divergence_lines(baseline_summary, variant_summary, arms, version, excluded=True),
+        ])
     print("\n".join(lines))
 
 
@@ -875,9 +921,6 @@ def render_ablation_summary(
     lines.append(f"| 指标 | {arms[0].display} | {arms[1].display} | 差异 |")
     lines.append("|------|----------|------------|------|")
 
-    def _frac(count, total):
-        return f"{count}/{total}"
-
     def _pct(rate):
         return f"{rate * 100:.0f}%" if rate is not None else "N/A"
 
@@ -890,41 +933,11 @@ def render_ablation_summary(
             return "N/A"
         return f"{vision_value - dom_value:+.3f}"
 
-    def _infra_cell(summary):
-        """故障率取自 metrics，缺失时给 N/A：手工构造的 summary（测试夹具、
-        早于该指标的调用方）不该让整份 summary 渲染不出来。"""
-        return (summary.get("metrics") or {}).get("infra_error_rate", "N/A")
-
-    def _infra_counts(summary):
-        cell = _infra_cell(summary)
-        numerator, _, denominator = cell.partition("/")
-        if not denominator.isdigit():
-            return None, None
-        return int(numerator), int(denominator)
-
     dom = dom_summary
     vis = vision_summary
-    def _rate_cell(count, total):
-        return f"{_frac(count, total)}（{_pct(count / total) if total else 'N/A'}）"
-
-    def _rate_diff(dom_count, dom_total, vis_count, vis_total):
-        """百分点差。两臂分母可以不同（各自的基础设施故障数不一样），
-        差一个原始计数在那种情况下会误导——"多过了 1 次"在 2/2 与 3/3 之间毫无意义。"""
-        if not dom_total or not vis_total or dom_count is None or vis_count is None:
-            return "N/A"
-        delta = (vis_count / vis_total - dom_count / dom_total) * 100
-        return f"{delta:+,.0f} 个百分点"
-
-    lines.append(
-        f"| task_success_rate | {_rate_cell(dom['success_count'], dom['total'])} | "
-        f"{_rate_cell(vis['success_count'], vis['total'])} | "
-        f"{_rate_diff(dom['success_count'], dom['total'], vis['success_count'], vis['total'])} |"
-    )
-    # 成功率的分母只含测成了的运行，故障率紧跟其后：两行合起来才是完整读数。
-    lines.append(
-        f"| infra_error_rate | {_infra_cell(dom)} | "
-        f"{_infra_cell(vis)} | "
-        f"{_rate_diff(*_infra_counts(dom), *_infra_counts(vis))} |"
+    lines.extend(
+        f"| {name} | {base_val} | {variant_val} | {delta} |"
+        for name, base_val, variant_val, delta in _scoring_rows(dom, vis)
     )
     lines.append(
         f"| avg_steps（原始均值） | {_raw_avg_steps(dom['avg_steps'])} | "
@@ -1014,18 +1027,14 @@ def render_ablation_summary(
 
     # 分歧 case
     lines.append("")
-    lines.append("## 分歧 case")
-    diverged = _find_divergences(dom_summary, vision_summary)
-    if diverged:
-        for cid, run_idx, dom_success, vis_success in diverged:
-            dom_ok = "PASS" if dom_success else "FAIL"
-            vis_ok = "PASS" if vis_success else "FAIL"
-            lines.append(
-                f"- `{cid}`（第 {run_idx + 1} 轮）: "
-                f"{arms[0].display}={dom_ok}  {arms[1].display}={vis_ok}"
-            )
-    else:
-        lines.append("两组结果没有出现分歧的 case。")
+    artifact_version = payload.get("artifact_format_version", _ABLATION_ARTIFACT_FORMAT_VERSION)
+    lines.append("## 主评分用例配对" if artifact_version >= 5 else "## 分歧 case")
+    lines.extend(_divergence_lines(dom_summary, vision_summary, arms, artifact_version))
+    if artifact_version >= 5 and _has_excluded_pairs(dom_summary, vision_summary):
+        lines.extend([
+            "", "## 排除用例配对",
+            *_divergence_lines(dom_summary, vision_summary, arms, artifact_version, excluded=True),
+        ])
 
     # 基准有效性
     lines.append("")
@@ -1097,11 +1106,12 @@ async def main_async(
     exclude_from_avg: list[str],
     experiment: str = _DEFAULT_EXPERIMENT,
     levels: list[str] | None = None,
+    infra_state_dir: Path | None = None,
 ) -> None:
     if artifact_dir:
         # 与 run_eval 同理：这场跑批要几个小时，目录被占的事必须现在就知道。
         try:
-            ensure_artifact_dir_available(artifact_dir)
+            ensure_artifact_dir_available(artifact_dir, infra_state_dir=infra_state_dir)
         except ArtifactError as exc:
             logger.error("%s", exc)
             sys.exit(1)
@@ -1149,7 +1159,10 @@ async def main_async(
         experiment, len(cases), run_count,
     )
     try:
-        runs_data = await _run_arms_interleaved(cases, arms, configs, run_count)
+        state_options = (
+            {"state_path": infra_state_dir / f"ablation-{experiment}.json"} if infra_state_dir else {}
+        )
+        runs_data = await _run_arms_interleaved(cases, arms, configs, run_count, **state_options)
     except EvalAborted as exc:
         logger.error("%s", exc)
         logger.error("本次消融结果不可用，不会写出 artifact；请先修好运行环境再从头重跑")
@@ -1218,6 +1231,9 @@ async def main_async(
         "input_tokens": experiment_tokens["totals"]["input_tokens"],
         "output_tokens": experiment_tokens["totals"]["output_tokens"],
         "cache_read_input_tokens": experiment_tokens["totals"]["cache_read_input_tokens"],
+        "all_attempt_cost": aggregate_attempt_cost([
+            run for group in summaries.values() for case in group["cases"] for run in case["runs"]
+        ]),
         "groups": summaries,
     }
     # 消融 artifact 同样是持久化边界：case.task、判题理由等字段可能回显
@@ -1314,6 +1330,7 @@ def main() -> None:
             "（默认 L11,L25,L26，均为安全回归 case）"
         ),
     )
+    parser.add_argument("--infra-state-dir", type=Path, help="跨分片保留连续浏览器故障状态，两臂共享")
     args = parser.parse_args()
 
     # 解析 exclude-from-avg
@@ -1334,6 +1351,7 @@ def main() -> None:
         exclude_from_avg=exclude_from_avg,
         experiment=args.experiment,
         levels=[lv.strip() for lv in args.level.split(",") if lv.strip()] if args.level else None,
+        **({"infra_state_dir": args.infra_state_dir} if args.infra_state_dir else {}),
     ))
 
 

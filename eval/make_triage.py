@@ -39,6 +39,7 @@ if _PROJECT_ROOT not in sys.path:
 from eval.eval_core import (  #（sys.path 必须先于这行执行）
     CaseOutcome,
     _load_step_records,
+    outcome_from_record,
     outcome_sensitive_values,
     select_cases,
 )
@@ -73,14 +74,8 @@ def _outcome_from_record(record: dict, case: dict) -> CaseOutcome:
     失败归类（基础设施故障 / 输出约束违规 / 任务失败）和脱敏边界都直接走
     eval_core 里已有的实现，不在本脚本里另写一套判据。
     """
-    outcome = CaseOutcome(
-        case=case,
-        agent_result=record.get("agent_result"),
-        verify_result=record.get("verify_result"),
-        run_index=record.get("run_index", 0),
-    )
-    outcome.crash_reason = record.get("crash_reason")
-    return outcome
+    case = {**case, "verify_mode": record.get("verify_mode", case.get("verify_mode"))}
+    return outcome_from_record(record, case, default_run_index=0)
 
 
 def _failed_step_index(records: list[dict]) -> str:
@@ -120,6 +115,8 @@ def _phenomenon(outcome: CaseOutcome, records: list[dict]) -> str:
         parts.append("runner 崩溃")
     elif outcome.is_infra_error:
         parts.append("基础设施故障，未构成有效测量")
+    elif outcome.score_exclusion:
+        parts.append("Judge 无法判定")
     return _clip("；".join(parts), 60)
 
 
@@ -145,7 +142,7 @@ def build_rows(artifact_dir: str) -> list[dict]:
         case = cases.get(case_id, {})
         outcome = _outcome_from_record(record, case or {"id": case_id, "task": ""})
         sensitive = outcome_sensitive_values(outcome)
-        siblings = runs_per_case.get(case_id, [])
+        siblings = [run for run in runs_per_case.get(case_id, []) if not run.get("score_exclusion")]
         passed = sum(1 for run in siblings if run.get("succeeded"))
         agent_result = record.get("agent_result") or {}
         trace_dir = agent_result.get("trace_dir") or ""

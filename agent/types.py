@@ -110,3 +110,4 @@ class VerifyResult(TypedDict):
     success:    bool
     reason:     str
     confidence: float
+    status:     NotRequired[Literal["passed", "failed", "unavailable", "unparseable"]]

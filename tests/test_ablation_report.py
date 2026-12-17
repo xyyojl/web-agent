@@ -21,8 +21,8 @@ _CASE_ID_RANGE = re.compile(r"\b(L)(\d+)\s*[-–]\s*(L)(\d+)\b")
 # 差异列有两种写法：原始计数差（两臂分母相同的旧报告）与百分点差（分母可以不同时
 # 唯一说得通的写法）。两种都校验，但校验的算式不同。
 _TASK_SUCCESS_ROW = re.compile(
-    r"^\| task_success_rate \| (\d+)/(\d+)（[0-9.]+%） \| (\d+)/(\d+)（[0-9.]+%） \|"
-    r" ([+-]\d+)( 个百分点)? \|$",
+    r"^\| task_success_rate \| (\d+)/(\d+)（([0-9.]+%|N/A)） \| (\d+)/(\d+)（([0-9.]+%|N/A)） \|"
+    r" (N/A|[+-]\d+)( 个百分点)? \|$",
     re.MULTILINE,
 )
 _AVG_STEPS_ROW = re.compile(
@@ -51,6 +51,13 @@ def _included_runs(payload: dict, group: str) -> list[dict]:
         if not case["excluded"]
         for run in case["runs"]
     ]
+
+
+def _scored_runs(payload: dict, group: str) -> list[dict]:
+    runs = _included_runs(payload, group)
+    if payload.get("artifact_format_version", 0) >= 5:
+        return [run for run in runs if run["score_exclusion"] is None]
+    return [run for run in runs if not run.get("is_infra_error")]
 
 
 def _expected_avg_steps(payload: dict) -> tuple[str, str, str]:
@@ -92,11 +99,16 @@ def test_report_metrics_match_artifact_runs():
         match = _AVG_STEPS_ROW.search(document)
         assert match is not None, "报告或 summary 缺少 avg_steps 原始均值行"
         assert match.groups() == expected_avg
+        if payload.get("artifact_format_version", 0) >= 5:
+            _validate_task_success_row(document, payload, artifact.name)
+    if payload.get("artifact_format_version", 0) >= 5:
+        # The remaining literals pin the metrics and wording of the historical Vision report.
+        return
 
     dom_runs = _included_runs(payload, "dom_only")
     vision_runs = _included_runs(payload, "vision")
-    dom_scored_runs = [run for run in dom_runs if not run["is_infra_error"]]
-    vision_scored_runs = [run for run in vision_runs if not run["is_infra_error"]]
+    dom_scored_runs = _scored_runs(payload, "dom_only")
+    vision_scored_runs = _scored_runs(payload, "vision")
     dom_step_success = sum(run["step_success_count"] for run in dom_runs)
     dom_step_total = sum(run["step_total"] for run in dom_runs)
     vision_step_success = sum(run["step_success_count"] for run in vision_runs)
@@ -162,6 +174,29 @@ def _group_labels(payload: dict) -> list[str]:
     return list(payload["groups"])
 
 
+def _validate_task_success_row(report: str, payload: dict, name: str) -> None:
+    labels = _group_labels(payload)
+    assert len(labels) == 2, "本契约只覆盖两臂实验"
+    scored = [_scored_runs(payload, label) for label in labels]
+    counts = [(sum(run["success"] for run in runs), len(runs)) for runs in scored]
+    match = _TASK_SUCCESS_ROW.search(report)
+    assert match is not None, f"{name} 缺少可校验的 task_success_rate 行"
+    a, b, base_pct, c, d, variant_pct, diff, percentage_points = match.groups()
+    assert (int(a), int(b)) == counts[0], f"{name} 的基线臂成功率与 artifact 不一致"
+    assert (int(c), int(d)) == counts[1], f"{name} 的变量臂成功率与 artifact 不一致"
+    for (successes, total), displayed, arm in zip(counts, (base_pct, variant_pct), ("基线臂", "变量臂")):
+        precision = len(displayed.removesuffix("%").partition(".")[2])
+        expected = f"{successes / total:.{precision}%}" if total else "N/A"
+        assert displayed == expected, f"{name} 的{arm}百分比与 artifact 不一致"
+    if int(b) == 0 or int(d) == 0:
+        assert diff == "N/A" and not percentage_points
+    elif percentage_points:
+        assert int(diff) == round((int(c) / int(d) - int(a) / int(b)) * 100)
+    else:
+        assert int(b) == int(d), f"{name} 的分母不同，差值必须用百分点"
+        assert int(diff) == counts[1][0] - counts[0][0]
+
+
 @pytest.mark.parametrize("report_path", _ALL_REPORTS, ids=lambda p: p.name)
 def test_every_report_is_pinned_to_its_artifact(report_path):
     """报告里的溯源字段与成功率必须能从它链接的 artifact 重算。"""
@@ -172,23 +207,7 @@ def test_every_report_is_pinned_to_its_artifact(report_path):
     assert f"- **git commit**：`{payload['git_commit']}`" in report
     assert f"- **run_count_per_group**：`{payload['run_count_per_group']}`" in report
 
-    labels = _group_labels(payload)
-    assert len(labels) == 2, "本契约只覆盖两臂实验"
-    counts = []
-    for label in labels:
-        # 分母只含测成了的运行，与 artifact 的 task_success_rate 同口径；
-        # 早于该字段的 artifact（0730）里没有 is_infra_error，等价于全部计分。
-        runs = [r for r in _included_runs(payload, label) if not r.get("is_infra_error")]
-        counts.append((sum(run["success"] for run in runs), len(runs)))
-    match = _TASK_SUCCESS_ROW.search(report)
-    assert match is not None, f"{report_path.name} 缺少可校验的 task_success_rate 行"
-    (a, b, c, d, diff, percentage_points) = match.groups()
-    assert (int(a), int(b)) == counts[0], f"{report_path.name} 的基线臂成功率与 artifact 不一致"
-    assert (int(c), int(d)) == counts[1], f"{report_path.name} 的变量臂成功率与 artifact 不一致"
-    if percentage_points:
-        assert int(diff) == round((int(c) / int(d) - int(a) / int(b)) * 100)
-    else:
-        assert int(diff) == counts[1][0] - counts[0][0]
+    _validate_task_success_row(report, payload, report_path.name)
 
 
 @pytest.mark.parametrize("report_path", _ALL_REPORTS, ids=lambda p: p.name)
@@ -196,3 +215,49 @@ def test_every_report_only_cites_case_ids_from_its_artifact(report_path):
     """报告提到的 case ID 必须属于其 artifact 的 case_ids。"""
     payload = json.loads(_artifact_of(report_path).read_text(encoding="utf-8"))
     _validate_report_case_ids(report_path.read_text(encoding="utf-8"), payload)
+
+
+@pytest.mark.parametrize("first_arm_scored", [True, False])
+def test_v5_report_matches_only_scoreable_runs(first_arm_scored):
+    excluded = {"success": False, "is_infra_error": False, "score_exclusion": "judge_unavailable"}
+    passed = {"success": True, "is_infra_error": False, "score_exclusion": None}
+
+    def group(runs):
+        return {"cases": [{"excluded": False, "runs": runs}]}
+
+    artifact = {
+        "artifact_format_version": 5,
+        "groups": {
+            "split": group([passed, excluded] if first_arm_scored else [excluded]),
+            "merged": group([passed, excluded]),
+        },
+    }
+    base = "1/1（100%）" if first_arm_scored else "0/0（N/A）"
+    delta = "+0 个百分点" if first_arm_scored else "N/A"
+    _validate_task_success_row(
+        f"| task_success_rate | {base} | 1/1（100%） | {delta} |", artifact, "synthetic report",
+    )
+    with pytest.raises(AssertionError, match="变量臂"):
+        _validate_task_success_row(
+            f"| task_success_rate | {base} | 1/2（50%） | {delta} |", artifact, "synthetic report",
+        )
+    with pytest.raises(AssertionError, match="变量臂"):
+        _validate_task_success_row(
+            f"| task_success_rate | {base} | 1/1（50%） | {delta} |", artifact, "synthetic report",
+        )
+
+
+def test_v5_report_rejects_pass_count_delta_with_unequal_denominators():
+    passed = {"success": True, "score_exclusion": None}
+    failed = {"success": False, "score_exclusion": None}
+    payload = {
+        "artifact_format_version": 5,
+        "groups": {
+            "split": {"cases": [{"excluded": False, "runs": [passed]}]},
+            "merged": {"cases": [{"excluded": False, "runs": [passed, failed]}]},
+        },
+    }
+    row = "| task_success_rate | 1/1（100%） | 1/2（50%） | "
+    _validate_task_success_row(row + "-50 个百分点 |", payload, "synthetic report")
+    with pytest.raises(AssertionError, match="差值必须用百分点"):
+        _validate_task_success_row(row + "+0 |", payload, "synthetic report")

@@ -20,6 +20,7 @@ case 加载 / 单 case 执行 / 指标计算的实现在 eval/eval_core.py 里�
 """
 
 import argparse
+from pathlib import Path
 import asyncio
 import json
 import logging
@@ -59,6 +60,7 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     load_cases,
     redact_outcome_failure_fields,
     share_sensitive_values_across_runs,
+    summarize_requests,
     render_failure_table,
     render_group_tables,
     resolve_suites,
@@ -202,6 +204,7 @@ async def _run_suite(
     config: AgentConfig,
     cases: list[EvalCase] | None = None,
     run_count: int = 1,
+    state_path: Path | None = None,
 ) -> list[CaseOutcome]:
     """运行一个 suite 的 case，返回"一次运行一条记录"的扁平列表。
 
@@ -220,12 +223,13 @@ async def _run_suite(
     if cases is None:
         cases = load_cases(CASE_DIRS[suite])
     outcomes: list[CaseOutcome] = []
-    infra_streak = InfraFailureStreak()
+    infra_streak = InfraFailureStreak(state_path=state_path)
     for run_idx in range(run_count):
         if run_count > 1:
             # run_index 从 0 起序列化，但日志按人类习惯显示第 1..n 轮。
             logger.info("suite=%s 第 %d/%d 轮开始", suite, run_idx + 1, run_count)
         for idx, case in enumerate(cases):
+            infra_streak.check()
             case_id = case.get("id", "?")
 
             # [R3-5] public suite 礼貌性约束：robots.txt 检查 + 域名间隔
@@ -235,13 +239,16 @@ async def _run_suite(
                     logger.warning("case %s 的 URL 被 robots.txt 禁止，跳过: %s", case_id, url)
                     outcome = CaseOutcome(case=case, run_index=run_idx)
                     outcome.crash_reason = "robots_txt_disallowed"
+                    outcome.agent_request_usage = summarize_requests([])
+                    outcome.judge_request_usage = summarize_requests([])
                     outcomes.append(outcome)
                     continue
                 if url:
                     await _enforce_domain_politeness(url)
 
             logger.info("开始运行 case %s", case_id)
-            outcome = await run_one_case(case, config)
+            with infra_streak.record_interruption():
+                outcome = await run_one_case(case, config)
             outcome.run_index = run_idx
             _log_case_completion(outcome)
             outcomes.append(outcome)
@@ -281,6 +288,7 @@ async def main_async(
     archive_case_ids: list[str] | None = None,
     levels: list[str] | None = None,
     run_count: int = 1,
+    infra_state_dir: Path | None = None,
 ) -> None:
     """跑一次批量评测。
 
@@ -298,7 +306,7 @@ async def main_async(
     if artifact_dir:
         # 开跑前就确认目录可用：写 artifact 是最后一步，撞上占用要几小时后才知道。
         try:
-            ensure_artifact_dir_available(artifact_dir)
+            ensure_artifact_dir_available(artifact_dir, infra_state_dir=infra_state_dir)
         except ArtifactError as exc:
             logger.error("%s", exc)
             sys.exit(1)
@@ -333,30 +341,37 @@ async def main_async(
             _SUMMARY_PATH, len(selected),
         )
 
+    work = []
+    suite_ids = {c.get("id") for c in selected} if filtered else None
     for suite in resolve_suites(suite_arg):
         suite_cases = None
-        if filtered:
-            suite_ids = {c.get("id") for c in selected}
+        if suite_ids is not None:
             suite_cases = [c for c in load_cases(CASE_DIRS[suite]) if c.get("id") in suite_ids]
             if not suite_cases:
                 continue
-        try:
-            outcomes = await _run_suite(suite, config, suite_cases, run_count=run_count)
-        except EvalAborted as exc:
-            logger.error("%s", exc)
-            logger.error(
-                "本次结果不可用，%s 与 artifact 都不会写出；请先修好运行环境再从头重跑",
-                _SUMMARY_PATH,
-            )
-            sys.exit(1)
-        if not outcomes:
-            logger.warning("suite=%s 没有可运行的 case，已跳过该 suite 的汇总", suite)
-            continue
-        # 同一条 case 各轮登记的敏感输入在落盘前合并：早早失败的那一轮没登记过的值
-        # 不该以明文形式留在 artifact 里，而它在别的轮次已经被识别为输入值。
-        share_sensitive_values_across_runs(outcomes)
-        all_outcomes[suite] = outcomes
-        suite_metrics[suite] = compute_metrics(outcomes)
+        state_options = {"state_path": infra_state_dir / f"eval-{suite}.json"} if infra_state_dir else {}
+        work.append((suite, suite_cases, state_options))
+
+    try:
+        for _, _, state_options in work:
+            if state_options:
+                InfraFailureStreak(**state_options).check()
+        for suite, suite_cases, state_options in work:
+            outcomes = await _run_suite(suite, config, suite_cases, run_count=run_count, **state_options)
+            if not outcomes:
+                logger.warning("suite=%s 没有可运行的 case，已跳过该 suite 的汇总", suite)
+                continue
+            # 同一条 case 各轮登记的敏感输入在落盘前合并。
+            share_sensitive_values_across_runs(outcomes)
+            all_outcomes[suite] = outcomes
+            suite_metrics[suite] = compute_metrics(outcomes)
+    except EvalAborted as exc:
+        logger.error("%s", exc)
+        logger.error(
+            "本次结果不可用，%s 与 artifact 都不会写出；请先修好运行环境再从头重跑",
+            _SUMMARY_PATH,
+        )
+        sys.exit(1)
 
     if not suite_metrics:
         logger.warning("本次运行没有任何 suite 产出结果，仍会写出一份空的 eval_summary.md")
@@ -429,6 +444,7 @@ def main() -> None:
         default=None,
         help="逗号分隔的 case ID 列表，归档指定 case 的 trace（仅在 --artifact-dir 有效时生效）",
     )
+    parser.add_argument("--infra-state-dir", type=Path, help="跨分片保留连续故障状态，每个实验版本使用独立目录")
     args = parser.parse_args()
 
     if args.run_count < 1:
@@ -463,6 +479,7 @@ def main() -> None:
         archive_case_ids=archive_case_ids,
         levels=levels,
         run_count=args.run_count,
+        **({"infra_state_dir": args.infra_state_dir} if args.infra_state_dir else {}),
     ))
 
 

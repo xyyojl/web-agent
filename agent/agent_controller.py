@@ -18,6 +18,7 @@ from typing import cast
 from agent.action_selector import ActionSelector
 from agent.config import AgentConfig
 from agent.exceptions import LLMError, LLMProviderStopped, SafetyError
+from agent.request_usage import summarize_requests
 from agent.decider import build_decider
 from agent.executor import PlaywrightExecutor
 from agent.llm_usage import (
@@ -479,6 +480,11 @@ class AgentController:
         # 与 _task_id / _url 同理的安全兜底，避免 _finalize 在 run() 尚未执行时
         # 因属性不存在而抛 AttributeError。
         self._llm_usage: LLMUsageAccumulator = LLMUsageAccumulator()
+
+    @property
+    def request_usage(self) -> dict:
+        """Report observed requests even if run() could not return an AgentResult."""
+        return summarize_requests(self._llm_usage.requests.events)
 
     async def run(self, task: str, url: str, task_id: str | None = None) -> AgentResult:
         """执行一次完整任务，返回 AgentResult。

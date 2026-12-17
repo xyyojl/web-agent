@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 
 import httpx
 from anthropic.types import Message, StopReason, TextBlock, ToolUseBlock, Usage
@@ -11,7 +12,7 @@ from anthropic.types import Message, StopReason, TextBlock, ToolUseBlock, Usage
 from agent.chatgpt_auth import API_ROOT, USAGE_URL, access_token
 from agent.config import DEFAULT_ANTHROPIC_MODEL
 from agent.exceptions import LLMProviderStopped
-from agent.llm_client import LLMOutputRetry, LLMProviderRequestError
+from agent.llm_client import LLMOutputRetry, LLMProviderDecodeError, LLMProviderRequestError
 from agent.request_usage import current_attempt, observe_prepared_request
 
 _TOOL_NAMESPACE = "web_agent"
@@ -73,7 +74,7 @@ def _request_body(request: dict) -> dict:
     return body
 
 
-async def _events(lines: AsyncIterator[str]) -> AsyncIterator[dict]:
+async def _events(lines: AsyncIterator[str], *, strict_event_shapes: bool) -> AsyncIterator[dict | None]:
     data: list[str] = []
     async for line in lines:
         if line.startswith("data:"):
@@ -85,10 +86,14 @@ async def _events(lines: AsyncIterator[str]) -> AsyncIterator[dict]:
                 return
             try:
                 event = json.loads(payload)
-            except ValueError:
-                raise LLMProviderRequestError("ChatGPT 返回了无效的事件流") from None
+            except (ValueError, RecursionError):
+                if not strict_event_shapes:
+                    raise LLMProviderDecodeError("ChatGPT 返回了无效的事件流") from None
+                event = None
             if isinstance(event, dict):
                 yield event
+            elif strict_event_shapes:
+                yield None
 
 
 def _response_error(status: int | None, payload: object) -> None:
@@ -125,45 +130,122 @@ async def _observe_chatgpt_response(response: httpx.Response) -> None:
             observation.response(response.status_code, response.headers.get("x-request-id"))
 
 
-async def _read_response(stream: httpx.Response) -> tuple[dict, StopReason | None]:
+def _valid_completed_output(output: object) -> bool:
+    if not isinstance(output, list):
+        return False
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") not in ("message", "reasoning"):
+            return False
+        if item["type"] == "message":
+            content = item.get("content")
+            if not isinstance(content, list):
+                return False
+            for block in content:
+                if not isinstance(block, dict) or block.get("type") not in ("output_text", "refusal"):
+                    return False
+                if block["type"] == "output_text" and not isinstance(block.get("text"), str):
+                    return False
+    return True
+
+
+@dataclass
+class _ResponseReadState:
+    malformed: bool = False
+
+
+async def _read_response(
+    stream: httpx.Response, model: str, state: _ResponseReadState, *, strict_event_shapes: bool,
+) -> Message:
     observation = current_attempt()
     if not stream.is_success:
         await stream.aread()
         try:
             problem = stream.json()
-        except ValueError:
+        except (ValueError, RecursionError):
             problem = None
         if observation:
             with observation.exclude_metering_time():
                 observation.error_metadata(problem, stream.headers.get("x-request-id"))
         _response_error(stream.status_code, problem)
-    async for event in _events(stream.aiter_lines()):
+    async for event in _events(stream.aiter_lines(), strict_event_shapes=strict_event_shapes):
+        if event is None:
+            state.malformed = True
+            continue
         event_type = event.get("type")
         response = event.get("response")
         failed = event_type in ("response.failed", "error")
+        terminal = event_type in ("response.completed", "response.incomplete")
         if observation:
             with observation.exclude_metering_time():
                 if failed:
                     observation.error_metadata(event, stream.headers.get("x-request-id"))
-                elif isinstance(response, dict):
-                    terminal = event_type in ("response.completed", "response.incomplete")
-                    if terminal or response.get("usage") is not None:
-                        observation.native(response, terminal=terminal)
-                    else:
-                        observation.identify(response)
+                else:
+                    has_event_usage = strict_event_shapes and event.get("usage") is not None
+                    if has_event_usage:
+                        # The ledger folds snapshots by attempt and field. A known nested
+                        # counter takes precedence over the same field at event level.
+                        observation.native(event, terminal=terminal)
+                    if isinstance(response, dict):
+                        if response.get("usage") is not None or (terminal and not has_event_usage):
+                            observation.native(response, terminal=terminal)
+                        else:
+                            observation.identify(response)
         if failed:
-            _response_error(None, event.get("response", event))
-        if event_type == "response.completed" and isinstance(event.get("response"), dict):
-            return event["response"], None
-        if event_type == "response.incomplete":
-            response = event.get("response") or {}
+            if not strict_event_shapes:
+                _response_error(None, event.get("response", event))
+            for payload in (response, event):
+                if isinstance(payload, dict):
+                    error = payload.get("error", payload)
+                    if isinstance(error, dict) and any(
+                        isinstance(error.get(key), str) and error[key].strip() for key in ("code", "message")
+                    ):
+                        _response_error(None, payload)
+            state.malformed = True
+            continue
+        # Keep reading after a bad Judge event so terminal usage and quota stops survive.
+        if strict_event_shapes and (not isinstance(event_type, str) or not event_type.strip()):
+            state.malformed = True
+            continue
+        stop_reason: StopReason | None = None
+        if event_type == "response.completed":
+            if not isinstance(response, dict):
+                state.malformed = strict_event_shapes
+                continue
+            if strict_event_shapes and not _valid_completed_output(response.get("output")):
+                state.malformed = True
+                continue
+        elif event_type == "response.incomplete":
             details = response.get("incomplete_details") if isinstance(response, dict) else None
             reason = details.get("reason") if isinstance(details, dict) else None
+            if strict_event_shapes and (not isinstance(reason, str) or not reason):
+                state.malformed = True
+                continue
             if reason == "content_filter":
-                return response, "refusal"
-            if reason == "max_output_tokens":
-                return response, "max_tokens"
-            raise LLMProviderRequestError("ChatGPT 未完成模型输出")
+                stop_reason = "refusal"
+            elif reason == "max_output_tokens":
+                stop_reason = "max_tokens"
+            elif state.malformed:
+                break
+            else:
+                raise LLMProviderRequestError("ChatGPT 未完成模型输出")
+        else:
+            continue
+        try:
+            message = _message(response, model, stop_reason)
+        except (KeyError, AttributeError, TypeError, ValueError):
+            if not strict_event_shapes:
+                if observation:
+                    observation.stage = "convert"
+                raise LLMOutputRetry("ChatGPT 返回的结果结构无效") from None
+            state.malformed = True
+            continue
+        if state.malformed:
+            break
+        if observation:
+            observation.stage = "convert"
+        return message
+    if state.malformed:
+        raise LLMProviderDecodeError("ChatGPT 返回了无效的事件流")
     raise LLMProviderRequestError("ChatGPT 事件流提前结束，未收到完成事件")
 
 
@@ -211,9 +293,12 @@ def _message(response: dict, model: str, stop_reason: StopReason | None) -> Mess
 
 
 class ChatGPTProvider:
-    async def create_message(self, *, timeout: float, **request: object) -> Message:
+    async def create_message(
+        self, *, timeout: float, strict_event_shapes: bool = False, **request: object,
+    ) -> Message:
         observation = current_attempt()
         body = _request_body(request)
+        state = _ResponseReadState()
         try:
             token = await asyncio.to_thread(access_token)
             async with asyncio.timeout(timeout) as deadline:
@@ -227,17 +312,15 @@ class ChatGPTProvider:
                         "POST", f"{API_ROOT}/responses", json=body,
                         headers={"Authorization": f"Bearer {token}", "Accept": "text/event-stream"},
                     ) as stream:
-                        response, stop_reason = await _read_response(stream)
+                        return await _read_response(
+                            stream, body["model"], state, strict_event_shapes=strict_event_shapes,
+                        )
         except (httpx.HTTPError, TimeoutError) as exc:
             if observation:
                 observation.transport_failed(exc)
+            if state.malformed:
+                raise LLMProviderDecodeError("ChatGPT 返回了无效的事件流") from None
             raise LLMProviderRequestError(f"ChatGPT 连接失败（{type(exc).__name__}）") from None
         finally:
             if observation:
                 observation.transport_deadline = None
-        try:
-            if observation:
-                observation.stage = "convert"
-            return _message(response, body["model"], stop_reason)
-        except (KeyError, AttributeError, TypeError, ValueError):
-            raise LLMOutputRetry("ChatGPT 返回的结果结构无效") from None

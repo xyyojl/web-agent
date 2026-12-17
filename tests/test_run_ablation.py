@@ -314,8 +314,8 @@ async def test_artifact_generation_with_mock(tmp_path):
     assert payload["git_commit"] == "start-sha"
     assert payload["git_dirty"] is False
 
-    # 验证 artifact_format_version（4：在 3 的基础上统一成功率分母 + 单列故障率）
-    assert payload["artifact_format_version"] == 4
+    # v5 adds the Judge verdict and independent phase accounting.
+    assert payload["artifact_format_version"] == 5
 
     # 验证 included_case_ids 恰为 local suite 中除 L11 以外的全部 case
     included = payload["included_case_ids"]
@@ -554,6 +554,8 @@ def test_group_metrics_are_recomputable_from_per_run_step_counts():
     assert group["metrics"] == {
         "task_success_rate": "1/2",
         "infra_error_rate": "0/2",
+        "judge_unscored_rate": "0/2",
+        "stable_pass_rate": "0/1",
         "step_success_rate": "60%",
         "avg_steps": "2.5",
         "recovery_rate": "1/2",
@@ -601,6 +603,8 @@ def test_summary_keeps_avg_steps_precision():
     )
 
     assert "| avg_steps（原始均值） | 2.167 | 2.233 | +0.067 |" in summary
+    assert "| judge_unscored_rate | 未知 | 未知 |" in summary
+    assert "| all_attempt_tokens | 未知 | 未知 |" in summary
 
 
 async def test_trace_subdir_isolation_maintained(tmp_path):
@@ -1145,3 +1149,125 @@ def test_latency_rows_are_na_when_an_arm_has_no_samples(capsys):
     out = capsys.readouterr().out
     assert "| round_latency_p50_s | N/A | N/A | N/A |" in out
 
+
+
+@pytest.mark.parametrize("last_failed_calls,final_reason,expected", [
+    ([6, 7, 8], "open_failed:", ["merged", "split", "split"]),
+    ([7, 8, 9], "open_failed:", ["split", "split", "merged"]),
+    ([7, 8, 9], "llm_unavailable:", ["split", "split", "merged"]),
+])
+async def test_step2_ablation_carries_shared_browser_streak_in_arm_order(
+    tmp_path, monkeypatch, last_failed_calls, final_reason, expected,
+):
+    from eval.eval_core import EvalAborted
+
+    arms = run_ablation._EXPERIMENTS["planning"]
+    configs = {arm.label: AgentConfig(planning_mode=arm.overrides["planning_mode"]) for arm in arms}
+    state = tmp_path / "state.json"
+    started = []
+
+    async def run(case, config):
+        index = len(started)
+        started.append(config.planning_mode)
+        if index in last_failed_calls:
+            reason = final_reason if index == last_failed_calls[-1] else "open_failed:"
+            return _make_outcome(case["id"], succeeded=False, fail_reason=reason)
+        return _make_outcome(case["id"])
+
+    monkeypatch.setattr(run_ablation, "run_one_case", run)
+    cases = [_make_outcome(f"L0{n}").case for n in range(1, 7)]
+    await run_ablation._run_arms_interleaved(cases[:4], arms, configs, 1, state_path=state)
+    if final_reason == "open_failed:":
+        with pytest.raises(EvalAborted, match="连续 3"):
+            await run_ablation._run_arms_interleaved(cases[4:], arms, configs, 1, state_path=state)
+        assert len(started) == last_failed_calls[-1] + 1
+    else:
+        await run_ablation._run_arms_interleaved(cases[4:], arms, configs, 1, state_path=state)
+        assert len(started) == 12
+        assert json.loads(state.read_text())["count"] == 0
+    assert [started[i] for i in last_failed_calls] == expected
+
+
+def test_step2_ablation_stability_and_cost_use_different_denominators(capsys):
+    from agent.request_usage import summarize_requests
+    from eval.eval_core import compute_metrics
+
+    passed = _make_outcome("L05")
+    unavailable = _make_outcome("L05")
+    safety = _make_outcome("L11")
+    for outcome in (passed, unavailable):
+        outcome.case["verify_mode"] = "llm_judge"
+        outcome.step_records = [{"success": False}, {"success": True}]
+    unavailable.verify_result.update(success=False, status="unavailable")
+    safety.case["verify_mode"] = "safety_block"
+    for outcome, output_tokens in [(passed, 7), (unavailable, 2), (safety, 3)]:
+        usage = summarize_requests([])
+        usage["attempts"] = 1
+        usage["tokens"]["output_tokens"]["known_total"] = output_tokens
+        outcome.agent_request_usage = usage
+
+    group = run_ablation._group_summary(
+        [[passed, safety], [unavailable]], AgentConfig(), "split", {"L05"}, {"L11"},
+    )
+    assert group["metrics"]["task_success_rate"] == "1/1"
+    assert group["metrics"]["stable_pass_rate"] == "1/1"
+    assert group["metrics"]["judge_unscored_rate"] == "1/2"
+    assert group["metrics"]["recovery_rate"] == compute_metrics([passed, unavailable])["recovery_rate"] == "1/1"
+    assert group["all_attempt_cost"]["agent"]["tokens"]["output_tokens"]["known_total"] == 12
+    comparison = run_ablation._group_summary(
+        [[passed, safety], [passed]], AgentConfig(), "merged", {"L05"}, {"L11"},
+    )
+    run_ablation._print_table(group, comparison, run_ablation._EXPERIMENTS["planning"])
+    console = capsys.readouterr().out
+    assert "| task_success_rate | 1/1（100%） | 2/2（100%） | +0 个百分点 |" in console
+    assert "| judge_unscored_rate | 1/2 | 0/2 | -50 个百分点 |" in console
+    assert "| all_attempt_tokens |" in console
+
+
+def test_step2_reports_no_comparable_pairs_for_judge_timeout(capsys):
+    passed, unavailable = _make_outcome("L05"), _make_outcome("L05")
+    for outcome in (passed, unavailable):
+        outcome.case["verify_mode"] = "llm_judge"
+    unavailable.verify_result.update(success=False, status="unavailable")
+    safety = _make_outcome("L11")
+    safety.case["verify_mode"] = "safety_block"
+    base = run_ablation._group_summary([[passed, safety]], AgentConfig(), "split", {"L05"}, {"L11"})
+    variant = run_ablation._group_summary([[unavailable, safety]], AgentConfig(), "merged", {"L05"}, {"L11"})
+    arms = run_ablation._EXPERIMENTS["planning"]
+    run_ablation._print_divergence(base, variant, arms)
+    console = capsys.readouterr().out
+    assert "主评分用例配对\n没有双方均可判定的配对。" in console
+    assert "排除用例配对\n双方均可判定的配对未出现分歧。" in console
+    payload = {
+        "generated_at": "2026-12-16T00:00:00+00:00",
+        "included_case_ids": ["L05"], "excluded_case_ids": ["L11"],
+    }
+    summary = run_ablation.render_ablation_summary(payload, base, variant, arms)
+    assert "## 主评分用例配对\n没有双方均可判定的配对。" in summary
+    assert "## 排除用例配对\n双方均可判定的配对未出现分歧。" in summary
+
+
+def test_step2_v4_vision_regeneration_excludes_infrastructure_pairs():
+    root = Path(__file__).resolve().parents[1]
+    path = root / "eval/artifacts/ablation-20260911-vision/ablation_results.json"
+    payload = json.loads(path.read_text())
+    assert payload["artifact_format_version"] == 4
+    base, variant = payload["groups"]["dom_only"], payload["groups"]["vision"]
+    historical_pairs = run_ablation._find_divergences(base, variant, artifact_version=3)
+    assert ("L14", 2, False, True) in historical_pairs
+    regenerated = run_ablation.render_ablation_summary(payload, base, variant)
+    assert "`L14`（第 3 轮）:" not in regenerated
+
+
+async def test_step2_ablation_state_survives_switching_suite_selector(tmp_path, monkeypatch):
+    run = AsyncMock(side_effect=lambda case, config: _make_outcome(
+        case["id"], succeeded=False, fail_reason="open_failed: mock",
+    ))
+    monkeypatch.setattr(run_ablation, "run_one_case", run)
+    monkeypatch.setattr(run_ablation, "_RESULTS_PATH", str(tmp_path / "local.json"))
+    state = tmp_path / "infra"
+    await run_ablation.main_async("all", "L01", None, 1, [], infra_state_dir=state)
+    with pytest.raises(SystemExit) as stopped:
+        await run_ablation.main_async("local", "L02", None, 1, [], infra_state_dir=state)
+    assert stopped.value.code == 1
+    assert [call.args[0]["id"] for call in run.await_args_list] == ["L01", "L01", "L02"]

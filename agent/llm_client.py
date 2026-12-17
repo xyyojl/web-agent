@@ -18,6 +18,7 @@ import asyncio
 import logging
 import os
 import uuid
+from functools import partial
 from typing import Callable, TypeVar, cast
 
 import anthropic
@@ -110,6 +111,10 @@ class LLMProviderRequestError(Exception):
         self.rate_limited = rate_limited
 
 
+class LLMProviderDecodeError(LLMProviderRequestError):
+    """A malformed response received after establishing a connection."""
+
+
 class LLMClient:
     """封装"客户端懒加载 + 统一重试策略"，供各推理/决策/校验层复用。
 
@@ -130,6 +135,7 @@ class LLMClient:
         *,
         caller_name: str,
         parse_response: Callable[[Message], T],
+        retry_malformed_response: bool = False,
         **create_kwargs: object,
     ) -> T:
         """调用配置中的 Provider，返回 parse_response 解析后的结果。
@@ -142,6 +148,7 @@ class LLMClient:
             （model/system/messages/tools/tool_choice/max_tokens 等）；
         ChatGPT Provider 会将适用的字段转换为 Responses API 请求。
             timeout 统一取 self._config.llm_timeout，调用方不需要重复传。
+        retry_malformed_response：允许调用方通过输出重试路径处理 SDK 响应体的解码错误。
         """
         provider = self._config.llm_provider
         accumulator = current_accumulator()
@@ -162,13 +169,22 @@ class LLMClient:
                     if provider == "chatgpt":
                         from agent.chatgpt_provider import ChatGPTProvider
 
-                        create_message = ChatGPTProvider().create_message
+                        create_message = partial(
+                            ChatGPTProvider().create_message, strict_event_shapes=retry_malformed_response,
+                        )
+                    elif retry_malformed_response:
+                        create_message = _get_shared_anthropic_client().messages.with_raw_response.create
                     else:
                         create_message = _get_shared_anthropic_client().messages.create
                     try:
                         raw_message = await create_message(
                             timeout=self._config.llm_timeout, **create_kwargs
                         )
+                        if provider == "anthropic" and retry_malformed_response:
+                            try:
+                                raw_message = await raw_message.parse()
+                            except (ValueError, RecursionError) as exc:
+                                raise LLMOutputRetry("模型响应体无法解析为 JSON") from exc
                     except anthropic.APIConnectionError as exc:
                         if observation:
                             observation.transport_failed(exc.__cause__)
@@ -177,21 +193,32 @@ class LLMClient:
                         if observation and observation.stage != "response":
                             observation.response(exc.status_code, exc.response.headers.get("request-id"))
                         raise
+                    except LLMProviderDecodeError as exc:
+                        if not retry_malformed_response:
+                            raise
+                        raise LLMOutputRetry(str(exc)) from exc
                     finally:
                         if observation and provider == "anthropic":
                             observation.read_sdk_response()
                     message = cast(Message, raw_message)
+                    valid_message = isinstance(message, Message) and (
+                        provider == "chatgpt" or (
+                            (observation is not None or retry_malformed_response) and _is_claude_model_message(message)
+                        )
+                    )
                     if observation:
                         if (provider == "anthropic" and not observation.response_index
                                 and isinstance(message, Message)):
                             observation.response(request_id=getattr(message, "_request_id", None))
                             observation.native(message)
-                        if isinstance(message, Message) and (provider == "chatgpt" or _is_claude_model_message(message)):
+                        if valid_message:
                             observation.emit("message", message_received=True)
                         observation.stage = "parse"
                     # 位置必须在 parse_response 之前：输出不可用而被 LLMOutputRetry
                     # 重试掉的调用同样消耗了 token，移到后面会漏记它们。
                     record_message(caller_name, message)
+                    if retry_malformed_response and not valid_message:
+                        raise LLMOutputRetry("模型响应的消息结构无效")
                     if self._config.llm_provider == "chatgpt":
                         if message.stop_reason == "refusal":
                             raise LLMOutputRetry("ChatGPT 模型拒绝生成本次结果")

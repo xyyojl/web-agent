@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from eval.eval_core import CASE_DIRS, CaseOutcome, load_cases
+from agent.config import AgentConfig
 from agent.types import AgentResult, EvalCase, VerifyResult
 
 # run_eval.py 在模块顶层调用 load_dotenv()，会从 .env 加载 WEBAGENT_MODEL
@@ -404,3 +405,63 @@ def test_artifact_dir_accepts_date_based_name():
     """正向契约：通用合法日期都可作为 Eval artifact 目录后缀。"""
     assert run_eval._is_valid_artifact_dir("eval/artifacts/eval-20260725")
     assert run_eval._is_valid_artifact_dir("/tmp/eval-20240229")
+
+
+async def test_step2_eval_streak_carries_between_shards_and_isolates_versions(tmp_path, monkeypatch):
+    from eval.eval_core import EvalAborted
+
+    state_a = tmp_path / "version-a" / "eval-local.json"
+    state_b = tmp_path / "version-b" / "eval-local.json"
+    outcomes = [
+        _make_outcome(succeeded=False, fail_reason="open_failed: previous shard"),
+        _make_outcome(succeeded=False, fail_reason="llm_unavailable: previous shard"),
+        _make_outcome(),
+        _make_outcome(succeeded=False, fail_reason="llm_error: next shard"),
+    ]
+    run = AsyncMock(side_effect=outcomes)
+    monkeypatch.setattr(run_eval, "run_one_case", run)
+    case = outcomes[0].case
+    await run_eval._run_suite("local", AgentConfig(), [case, case], state_path=state_a)
+    await run_eval._run_suite("local", AgentConfig(), [case], state_path=state_b)
+    assert json.loads(state_b.read_text())["count"] == 0
+    with pytest.raises(EvalAborted, match="连续 3"):
+        await run_eval._run_suite("local", AgentConfig(), [case, case], state_path=state_a)
+    assert run.await_count == 4
+    with pytest.raises(EvalAborted, match="连续 3"):
+        await run_eval._run_suite("local", AgentConfig(), [case], state_path=state_a)
+    assert run.await_count == 4
+
+
+async def test_step2_robots_skip_records_proven_zero_usage(monkeypatch):
+    from eval.eval_core import aggregate_attempt_cost, execution_fields
+
+    monkeypatch.setattr(run_eval, "_check_robots_txt", lambda url: False)
+    run = AsyncMock()
+    monkeypatch.setattr(run_eval, "run_one_case", run)
+    case = {**_make_outcome().case, "id": "P01", "type": "public"}
+    skipped, = await run_eval._run_suite("public", AgentConfig(), [case])
+    run.assert_not_awaited()
+    assert skipped.crash_reason == "robots_txt_disallowed"
+    assert skipped.judge_status == "not_run"
+    for phase in aggregate_attempt_cost([execution_fields(skipped)]).values():
+        assert phase["attempts"] == phase["unknown_runs"] == 0
+
+
+async def test_step2_preflight_rejects_sealed_public_suite_before_local_dispatch(tmp_path, monkeypatch):
+    from eval.eval_core import EvalAborted, InfraFailureStreak
+
+    state_dir = tmp_path / "infra"
+    sealed = InfraFailureStreak(state_path=state_dir / "eval-public.json")
+    for _ in range(2):
+        sealed.record(_make_outcome(succeeded=False, fail_reason="open_failed: mock"))
+    with pytest.raises(EvalAborted):
+        sealed.record(_make_outcome(succeeded=False, fail_reason="open_failed: mock"))
+
+    run = AsyncMock()
+    monkeypatch.setattr(run_eval, "run_one_case", run)
+    artifact = tmp_path / "eval-20261217"
+    with pytest.raises(SystemExit) as stopped:
+        await run_eval.main_async("all", "L01,P01", str(artifact), infra_state_dir=state_dir)
+    assert stopped.value.code == 1
+    run.assert_not_awaited()
+    assert not artifact.exists()

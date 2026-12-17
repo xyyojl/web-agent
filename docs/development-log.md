@@ -10,7 +10,7 @@
 |---|---|---|---|
 | 0 固定基线与复现 | 无 | 已验收 | 可重放的反例、实验清单 |
 | 1 请求计量 | 0 | 已验收 | 尝试记录、缺失语义、尾差 |
-| 2 Judge 与归档 | 1 | 待办 | 判题状态、双 runner 汇总、干净测量对照提交 |
+| 2 Judge 与归档 | 1 | 已验收 | 判题状态、双 runner 汇总、干净测量对照提交 |
 | 3 修正重复抽取 | 0、2 | 待办 | 可继续执行的缓存命中、双目标回归 |
 | 4 区分作答与求助 | 2、3 | 待办 | split/merged、CLI 和评测的终态契约 |
 | 5 离线联调 | 1–4 | 待办 | 兼容性、真实浏览器和计量验收记录 |
@@ -44,6 +44,13 @@
 - **执行**：传递可机读的判题状态，区分正常通过、正常判负、Judge 不可用/不可解析、未执行。保留 Agent 自身的业务或设施失败原因。Agent 已有明确业务失败时保留该失败；仅因 Judge 故障而无法判定的任务排除出可判定分母，仍进入已尝试数。L11 等安全题按预期阻断验收。检查总表、分层、稳定通过率与消融是否读取相同状态；沿用两个 runner 各自的停机规则。两种 runner 均按 run 序列化 Agent、Judge、排除原因及已知开销。记录版本及缺省语义，旧消融缺 Judge 字段时显示未知。套餐耗尽继续中止批次，按阶段说明已落盘边界。
 - **离线验证**：`uv run pytest tests/test_verifier.py tests/test_eval_core.py tests/test_run_eval.py tests/test_run_ablation.py tests/test_ablation_report.py -q`。用 L05 或合成 Judge 题，在两种 runner 路径注入判负、超时、非法 JSON、额度耗尽；exact 题作零调用对照。覆盖 Agent 自身已经失败、Judge 又失败的情形。
 - **通过条件**：相同正确输出遇 Judge 超时，统计“无法判定”；真实判负仍入任务分母。全部尝试成本包括可读到的故障用量和安全排除题，两端有相同的汇总说明。旧 9 月归档离线复算仍得本地 92/115、Agent 16,774/轮、Judge 591/有调用轮。固定模型响应回放在原始提交与新测量提交上产生相同的动作与 Agent 输出。为步骤 6 的分片提供跨命令连续故障检查并用模拟结果验收（见步骤 6 第 5 项）。两版沿用同一实现。锁定这一步的干净代码 SHA 作为实验 A 对照。
+
+### 步骤 2 评审汇总
+
+- **评分与停机。** Judge 重试耗尽后，无法判定的轮次仍计入已尝试数，并从可判定分母排除。真实判负和 Agent 自身失败保留原归因。两个入口在额度耗尽时中止批次，更新跨片故障计数，并保留已落盘的 trace 和请求计量。当前批次未归档的结果需重跑，逐题恢复留到步骤 7.1。[判题与停机回归](../tests/test_chatgpt_provider.py) · [分片规则](../eval/runbook.md#判题用量与分片)
+- **收尾复核发现均已修正。** P2 修复 ChatGPT Judge 内外层用量漏记，两个入口都验证了每次请求保留 11 个输入和 7 个输出 Token，重叠字段只计一次。P3 修复摘要遗漏 Anthropic 已知非缓存输入，验证了总输入未知时仍显示 150 个非缓存输入 Token，并能区分实报零。[双入口计量回归](../tests/test_chatgpt_provider.py) · [摘要回归](../tests/test_eval_core.py)
+- **离线验收。** 提交前禁用 `.env` 并清除模型和凭据环境变量。Python 3.15.3 运行 `.venv/bin/python -m pytest tests/ -q -p no:cacheprovider`，928 项通过（含 33 项本地 Chromium 集成），2 项深层 JSON 回归因解释器解码行为差异跳过。Python 3.11.18 运行同一测试集加 `-m 'not integration'`，897 项通过，包含这两项。原始基线与当前实现的固定回放各通过 4 项。收尾修正以定向离线回归验收，未再启动独立 Review。[固定回放](../tests/baseline/test_step0.py) · [判题与归档回归](../tests/test_eval_core.py)
+- **历史兼容。** 旧归档沿用原有评分口径，缺少的 Judge 状态和用量保留为未知。9 月归档复算仍为 **92/115、Agent 16,774 Token/轮、Judge 591 Token/有调用轮**。[历史复算](../tests/test_eval_core.py)
 
 ## 3 · 修正同页抽取缓存
 
@@ -110,11 +117,12 @@
 
 每个步骤保留一条验收汇总，并同步更新顶部步骤状态。合并记录各轮评审的覆盖范围、发现及优先级、处理结果、未采纳理由和最终验证证据。完整评审输出和中间测试流水留在本地。评审受阻、验收后发现回归或范围变更等影响状态或决策的事件可单独记行，写明影响和恢复条件。涉及评测统计时注明分母、缺失项和重试次数。
 
-| 日期 | 步骤与状态 | 执行者 | 代码版本或 PR | 实际命令或操作 | 结果与验收差异 | 证据路径 | 下一步 |
-|---|---|---|---|---|---|---|---|
-| 2026-12-12 | 0 已验收 | Codex | `main` 初始干净，HEAD 与本地 `origin/main` 均为 `d9c62e3`，较 `ce1dafa` 仅新增计划与日志 | `git diff --name-status ce1dafa HEAD`；`.venv/bin/python -m pytest tests/baseline/test_step0.py -q` | 4 passed，旧缺陷复现。先取批次再取货位时，第二次 extract 被改为 done，`success=true`，仅返回 `{"批次": "Q17"}`，extractor 共调用 1 次。重复首字段及换字段变体均提前收尾；旧式求助在 CLI 显示成功，退出码 0 | [回放断言](../tests/baseline/test_step0.py) · [夹具](../tests/baseline/replay.json)（SHA-256 `e47a8722a1d85c3e7eb0896ea9750878121e3e925dcc779ac7a9a185d838e8ce`） | 步骤 1 请求计量 |
-| 2026-12-13 至 2026-12-16 | 1 已验收 | Codex | 基于 `04f3558` 的步骤 1 独立提交 | 执行 5 轮 `codex review --uncommitted`，覆盖 11 个改动文件，含 1 个未跟踪文件。禁用 `.env` 并清除本地模型覆盖后，用 `.venv/bin/python -m pytest` 运行专项回归和 `tests/ -m 'not integration' -q`，并执行 `git diff --check`。提交前在相同环境重跑全量非浏览器离线回归。 | 已修正评审确认的 7 条 P2、6 条 P3，以及独立核实的 1 项 P3。另有 1 条 P3 未采纳。最终专项与关联回归 356 项通过，全量非浏览器离线回归及提交前复跑均为 783 项通过，33 项浏览器集成未选中。独立复核定向测试 22 项、文档检查 8 项通过。两次 Selector 调用合计 30 Token，重导入总量一致，已落步骤加尾差可复算 Agent report。模拟 Judge 先 429 后成功，保留 2 次尝试、已知输出 7 Token 和 1 次未知。 | [评审结论](#评审结论) · [重导入与尾差](../tests/test_llm_usage.py) · [Judge 计量与传输](../tests/test_chatgpt_provider.py) · [归档完整性](../tests/test_eval_core.py) | 步骤 2 分开 Judge 故障与任务失败，打通两个 runner |
-| 2026-12-16 | 步骤 1 后依赖维护已验收 | Codex | 起点 `a6a82e6`。安全依赖 `cffb3e1`，Anthropic SDK `e6f1290`，兼容依赖 `9a3a6a8`，Playwright `b4cbcc3` | `uv lock --upgrade`、`uv sync --locked`、`uv lock --check`、`uv pip check`。在 macOS 26.6 arm64 上用真实 Chromium 和本地夹具运行 `python -m pytest tests/ -q -p no:cacheprovider --maxfail=1`，另用 Python 3.11.18 分别执行 `tests/ -m 'not integration'` 和 `tests/integration/ -m integration`。测试禁用 `.env`，模型响应使用模拟或录制数据。`uv audit --frozen` 分别审计 Python 3.15.3 和 Linux/Python 3.11.18 的依赖解析。 | Python 3.15.3 共 **816 项通过**，其中 33 项真实浏览器集成测试。Python 3.11.18 **783 项非浏览器、33 项浏览器集成测试通过**。两个 OSV 审计各检查 46 个包，均未报告已知漏洞或异常项目状态。历史评测归档未变化。本轮未运行真实评测或消融。 | [锁文件](../uv.lock) · [CI 矩阵](../.github/workflows/test.yml) · [SDK 计量](../tests/test_llm_usage.py) · [OAuth 回归](../tests/test_chatgpt_provider.py) · [评测环境记录](../eval/runbook.md#一跑批前) | 用升级后的共同环境推进步骤 2，验收后再固定测量对照 SHA。 |
+| 日期 | 步骤与状态 | 代码版本或 PR | 实际命令或操作 | 结果与验收差异 | 证据路径 | 下一步 |
+|---|---|---|---|---|---|---|
+| 2026-12-12 | 0 已验收 | `main` 初始干净，HEAD 与本地 `origin/main` 均为 `d9c62e3`，较 `ce1dafa` 仅新增计划与日志 | `git diff --name-status ce1dafa HEAD`；`.venv/bin/python -m pytest tests/baseline/test_step0.py -q` | 4 passed，旧缺陷复现。先取批次再取货位时，第二次 extract 被改为 done，`success=true`，仅返回 `{"批次": "Q17"}`，extractor 共调用 1 次。重复首字段及换字段变体均提前收尾；旧式求助在 CLI 显示成功，退出码 0 | [回放断言](../tests/baseline/test_step0.py) · [夹具](../tests/baseline/replay.json)（SHA-256 `e47a8722a1d85c3e7eb0896ea9750878121e3e925dcc779ac7a9a185d838e8ce`） | 步骤 1 请求计量 |
+| 2026-12-13 至 2026-12-16 | 1 已验收 | 基于 `04f3558` 的步骤 1 独立提交 | 执行 5 轮 `codex review --uncommitted`，覆盖 11 个改动文件，含 1 个未跟踪文件。禁用 `.env` 并清除本地模型覆盖后，用 `.venv/bin/python -m pytest` 运行专项回归和 `tests/ -m 'not integration' -q`，并执行 `git diff --check`。提交前在相同环境重跑全量非浏览器离线回归。 | 已修正评审确认的 7 条 P2、6 条 P3，以及独立核实的 1 项 P3。另有 1 条 P3 未采纳。最终专项与关联回归 356 项通过，全量非浏览器离线回归及提交前复跑均为 783 项通过，33 项浏览器集成未选中。独立复核定向测试 22 项、文档检查 8 项通过。两次 Selector 调用合计 30 Token，重导入总量一致，已落步骤加尾差可复算 Agent report。模拟 Judge 先 429 后成功，保留 2 次尝试、已知输出 7 Token 和 1 次未知。 | [评审结论](#评审结论) · [重导入与尾差](../tests/test_llm_usage.py) · [Judge 计量与传输](../tests/test_chatgpt_provider.py) · [归档完整性](../tests/test_eval_core.py) | 步骤 2 分开 Judge 故障与任务失败，打通两个 runner |
+| 2026-12-16 | 步骤 1 后依赖维护已验收 | 起点 `a6a82e6`。安全依赖 `cffb3e1`，Anthropic SDK `e6f1290`，兼容依赖 `9a3a6a8`，Playwright `b4cbcc3` | `uv lock --upgrade`、`uv sync --locked`、`uv lock --check`、`uv pip check`。在 macOS 26.6 arm64 上用真实 Chromium 和本地夹具运行 `python -m pytest tests/ -q -p no:cacheprovider --maxfail=1`，另用 Python 3.11.18 分别执行 `tests/ -m 'not integration'` 和 `tests/integration/ -m integration`。测试禁用 `.env`，模型响应使用模拟或录制数据。`uv audit --frozen` 分别审计 Python 3.15.3 和 Linux/Python 3.11.18 的依赖解析。 | Python 3.15.3 共 **816 项通过**，其中 33 项真实浏览器集成测试。Python 3.11.18 **783 项非浏览器、33 项浏览器集成测试通过**。两个 OSV 审计各检查 46 个包，均未报告已知漏洞或异常项目状态。历史评测归档未变化。本轮未运行真实评测或消融。 | [锁文件](../uv.lock) · [CI 矩阵](../.github/workflows/test.yml) · [SDK 计量](../tests/test_llm_usage.py) · [OAuth 回归](../tests/test_chatgpt_provider.py) · [评测环境记录](../eval/runbook.md#一跑批前) | 用升级后的共同环境推进步骤 2，验收后再固定测量对照 SHA。 |
+| 2026-12-16 至 2026-12-17 | 2 已验收 | 起点 `61ee0d6`。本条验收记录首次纳入的步骤 2 独立提交为实验 A 的测量对照。 | 接入判题状态、评分排除、v5 逐轮计量与跨片停机计数。执行 `codex review --uncommitted`、专项及全量离线回归、`ce1dafa` 固定回放和历史归档复算。 | 两个入口的评分、失败用量、额度中止和跨片停机均通过离线验收，收尾复核的两项计量问题已修正。 | [步骤 2 评审汇总](#步骤-2-评审汇总) · [运行及归档口径](../eval/runbook.md#判题用量与分片) | 步骤 3 修正同页抽取缓存。 |
 
 依赖维护把 Anthropic 升至 2.21.0 并迁移至 HTTPX2 2.18.1。ChatGPT 路径使用 HTTPX 0.29.0。离线回放覆盖 Claude 工具请求、原生用量、429、重定向、解码失败，以及 ChatGPT SSE 超时、中断和凭据刷新期间的文件锁。修正了 SDK v2 下 Judge 的消息构造和跨 Python 版本的安全审计指纹。默认评测环境锁定 Python 3.15.3、Playwright 1.66.0、Chromium 160.0.8195.19（构建 1259）。GitHub Actions 在推送或 PR 后验证 Linux 工作流。
 

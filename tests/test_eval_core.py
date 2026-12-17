@@ -37,6 +37,7 @@ from eval.eval_core import (
     step_metrics_block,
     build_provenance,
     build_results_json,
+    outcome_from_record,
     compute_group_metrics,
     compute_metrics,
     render_failure_table,
@@ -1166,7 +1167,7 @@ def test_build_provenance_contains_all_required_fields():
     assert provenance["llm_timeout"] == config.llm_timeout
     assert provenance["llm_retry"] == config.llm_retry
     assert provenance["git_dirty"] is True
-    assert provenance["artifact_format_version"] == 4
+    assert provenance["artifact_format_version"] == 5
 
 
 def test_render_artifact_summary_includes_baselines_section():
@@ -1988,3 +1989,94 @@ def test_case_record_keeps_agent_usage_in_agent_result_and_verify_usage_on_top()
     assert record["agent_result"]["llm_usage"]["planner"]["input_tokens"] == 500
     assert record["verify_llm_usage"]["judge"]["input_tokens"] == 300
     assert "llm_usage" not in record
+
+
+def test_step2_keeps_agent_failure_when_judge_is_unavailable():
+    outcome = CaseOutcome(
+        case=_case(id="L05", verify_mode="llm_judge"),
+        agent_result=_agent_result(success=False, fail_reason="max_steps_reached", output="partial"),
+    )
+    outcome.verify_result = {"success": False, "status": "unavailable", "reason": "timeout"}
+    assert outcome.judge_status == "unavailable"
+    assert outcome.display_fail_reason == "max_steps_reached"
+    assert not outcome.succeeded
+    assert outcome.score_exclusion is None
+    assert compute_metrics([outcome])["task_success_rate"] == "0/1"
+
+
+def test_step2_recomputes_historical_september_archive():
+    from pathlib import Path
+
+    from eval.render_chart import _outcomes_from_results
+
+    path = Path(__file__).resolve().parents[1] / "eval/artifacts/eval-20260908/results.json"
+    local = [outcome for outcome in _outcomes_from_results(json.loads(path.read_text()))
+             if outcome.case["type"] == "local"]
+    metrics = compute_metrics(local)
+    assert metrics["task_success_rate"].startswith("92/115")
+    assert metrics["agent_tokens_per_run"].startswith("16774")
+    assert metrics["judge_tokens_per_run"].startswith("591")
+    assert not any(outcome.score_exclusion and outcome.score_exclusion.startswith("judge_")
+                   for outcome in local)
+
+
+@pytest.mark.parametrize(("cache_usage", "expected_input"), [
+    ({}, "总输入未知（1 次未知）"),
+    ({"cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}, "总输入已知合计 150"),
+])
+def test_attempt_cost_summary_distinguishes_total_and_uncached_input(cache_usage, expected_input):
+    from agent.request_usage import RequestLedger, measure_attempt, summarize_requests
+    from eval.eval_core import aggregate_attempt_cost, format_attempt_cost
+
+    ledger = RequestLedger(phase="judge")
+    with measure_attempt(ledger, "fixture", 1, "LLM Judge", "anthropic") as attempt:
+        attempt.response(200)
+        attempt.native({"usage": {"input_tokens": 150, "output_tokens": 0, **cache_usage}})
+    totals = aggregate_attempt_cost([
+        {"agent_request_usage": summarize_requests([]), "judge_request_usage": summarize_requests(ledger.events)},
+    ])
+
+    summary = format_attempt_cost(totals)
+    assert "agent: 0 次，总输入已知合计 0" in summary
+    assert f"judge: 1 次，{expected_input}，非缓存输入已知合计 150，输出已知合计 0" in summary
+
+
+def test_step2_persisted_streak_deduplicates_and_keeps_failure_details_private(tmp_path):
+    path = tmp_path / "state.json"
+    first = CaseOutcome(
+        case=_case(),
+        agent_result=_agent_result(success=False, fail_reason="llm_unavailable: raw secret"),
+        sensitive_values={"llm", "raw secret"},
+    )
+    second = CaseOutcome(case={"id": "L02"}, agent_result={
+        "success": False, "fail_reason": "llm_error: raw secret",
+    })
+    third = CaseOutcome(case={"id": "L03"}, agent_result={
+        "success": False, "fail_reason": "open_failed: raw secret",
+    })
+    InfraFailureStreak(state_path=path).record(first)
+    resumes = InfraFailureStreak(state_path=path)
+    record = build_results_json({"local": [first]})["cases"][0]
+    assert record["agent_result"]["fail_reason"].startswith("[REDACTED")
+    restored = outcome_from_record(record, first.case, default_run_index=0)
+    assert restored.execution_id == first.execution_id
+    assert restored.infra_failure_prefix == "llm_unavailable:"
+    resumes.record(restored)
+    resumes.record(second)
+    assert json.loads(path.read_text())["count"] == 2
+    with pytest.raises(EvalAborted, match="连续 3"):
+        InfraFailureStreak(state_path=path).record(third)
+    assert "raw secret" not in path.read_text()
+    with pytest.raises(EvalAborted, match="连续 3"):
+        InfraFailureStreak(state_path=path).check()
+
+
+async def test_step2_agent_initialization_failure_has_known_zero_attempts(tmp_path):
+    from eval.eval_core import aggregate_attempt_cost, execution_fields
+
+    trace_path = tmp_path / "not-a-directory"
+    trace_path.write_text("invalid trace directory")
+    outcome = await run_one_case(_case(), AgentConfig(trace_dir=str(trace_path)))
+    assert outcome.crash_reason and outcome.agent_result is None
+    for phase in aggregate_attempt_cost([execution_fields(outcome)]).values():
+        assert phase["attempts"] == phase["unknown_runs"] == 0

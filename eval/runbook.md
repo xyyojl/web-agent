@@ -67,6 +67,14 @@ uv run python eval/run_ablation.py --suite local --experiment planning --level L
 
 提供 `--artifact-dir` 时，消融会写出 `ablation_results.json` 和 `summary.md`。原始数据记录两臂的用例清单、各轮运行、模型与提示词配置。脚本在发布前核验两个实验臂的用例集合及聚合名单。省略该参数时写到本地的 `eval/ablation_results.json`。
 
+### 判题、用量与分片
+
+归档 v5 为逐轮结果记录 `judge_status` 和 `score_exclusion`。Judge 正常通过或判负时分别记录 `passed` 和 `failed`。只有 Judge 不可用或不可解析导致结论缺失时，该轮仍算已尝试，但不进入可判定分母。Agent 已失败时保留其失败归因。确定性判题和跳过 Judge 的情况记录 `not_run`。读取旧消融归档时，缺失的 Judge 状态和用量视为未知，沿用归档原始分母。
+
+`all_attempt_cost` 按 Agent、Judge 分别汇总所有已记录尝试，包含重试、不可判定运行和安全排除题。已知 Token、字段未知的尝试数和缺少阶段计量的轮数分别记录。既有每轮用量指标保留原有采样口径。额度停止时当前批次不发布正式归档，已保存的 Agent report 和请求事件仍可从本地 trace 检查。
+
+顺序分片可传入 `--infra-state-dir /私有路径/实验标识`，状态目录放在 `--artifact-dir` 之外。普通评测为每个实验版本使用独立目录，每个 suite 单独计数。消融的两臂共用同一实验目录和同一计数，仅累计 `open_failed:`。达到阈值后封存状态目录。该选项保存停机计数和已处理执行标识，分片槽位、配对顺序和已归档结果仍由实验清单管理。
+
 ### 历史耗时
 
 | 跑批 | 运行数 | agent 自身耗时 | 墙钟 | 均值 |

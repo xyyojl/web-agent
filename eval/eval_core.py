@@ -16,8 +16,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from filelock import FileLock, Timeout as LockTimeout
 
 # eval/eval_core.py 位于项目子目录下，需要把项目根目录加进 sys.path，
 # 这样无论调用方从哪个工作目录执行、以何种方式 import 本模块，
@@ -56,7 +62,8 @@ logger = logging.getLogger(__name__)
 #    计入基础设施故障）与 llm_invalid_output（响应拿到了但内容不合法，照常计分）；
 #    指标表新增 infra_error_rate。v3 及更早的记录只有混在一起的 llm_error，
 #    事后无法拆分，因此读数按当时的口径保留。
-_ARTIFACT_FORMAT_VERSION = 4
+# 5: 新增 Judge 状态、计分排除原因与分阶段请求用量。
+_ARTIFACT_FORMAT_VERSION = 5
 
 # suite 标签和指标顺序——run_eval.py 的 eval_summary.md 渲染和
 # eval_core.py 的 artifact summary 渲染共用，避免两处分别定义导致漂移。
@@ -67,6 +74,7 @@ _SUITE_LABELS = {"local": "本地任务", "public": "公开网页"}
 _METRIC_ORDER = (
     "task_success_rate",
     "infra_error_rate",
+    "judge_unscored_rate",
     "stable_pass_rate",
     "step_success_rate",
     "avg_steps",
@@ -79,6 +87,7 @@ _METRIC_ORDER = (
     "round_latency_p50_p95_s",
     "agent_tokens_per_run",
     "judge_tokens_per_run",
+    "all_attempt_tokens",
 )
 
 # 分层表的展示顺序。写死而不是按出现顺序排，是为了让不同批次的报告能直接
@@ -187,10 +196,47 @@ class CaseOutcome:
     verify_llm_usage: dict = field(default_factory=dict)
     judge_event_count: int | None = None
     judge_request_usage: dict | None = None
+    agent_request_usage: dict | None = None
+    execution_id: str = field(default_factory=lambda: uuid4().hex)
+    recorded_success: bool | None = None
+    archived_scoring: dict | None = None
+
+    @property
+    def judge_status(self) -> str:
+        if self.archived_scoring is not None:
+            return self.archived_scoring["judge_status"]
+        if self.case.get("verify_mode") != "llm_judge" or self.verify_result is None:
+            return "not_run"
+        return self.verify_result.get("status", "passed" if self.verify_result["success"] else "failed")
+
+    @property
+    def agent_failed(self) -> bool:
+        return (
+            self.case.get("verify_mode") != "safety_block"
+            and self.agent_result is not None and self.agent_result.get("success") is False
+        )
 
     @property
     def succeeded(self) -> bool:
-        return self.verify_result is not None and self.verify_result["success"]
+        if self.recorded_success is not None:
+            return self.recorded_success
+        return (
+            not self.crash_reason and not self.agent_failed
+            and self.verify_result is not None and self.verify_result["success"]
+        )
+
+    @property
+    def score_exclusion(self) -> str | None:
+        if self.archived_scoring is not None:
+            return self.archived_scoring["score_exclusion"]
+        if self.is_infra_error:
+            return "infrastructure"
+        if (
+            not self.succeeded and not self.agent_failed and not self.crash_reason
+            and self.judge_status in ("unavailable", "unparseable")
+        ):
+            return f"judge_{self.judge_status}"
+        return None
 
     @property
     def last_screenshot(self) -> str:
@@ -202,11 +248,15 @@ class CaseOutcome:
     def display_fail_reason(self) -> str:
         if self.crash_reason:
             return f"runner_crash: {self.crash_reason}"
-        fail_reason = self.agent_result["fail_reason"] if self.agent_result else None
+        fail_reason = (self.agent_result or {}).get("fail_reason")
         if fail_reason:
             return fail_reason
+        if self.agent_failed:
+            return "agent_failed"
         if self.verify_result and not self.verify_result["success"]:
-            return f"verify_failed: {self.verify_result['reason']}"
+            status = self.judge_status
+            prefix = f"judge_{status}" if status in ("unavailable", "unparseable") else "verify_failed"
+            return f"{prefix}: {self.verify_result['reason']}"
         return "unknown"
 
     @property
@@ -246,13 +296,14 @@ class CaseOutcome:
     def failure_kind(self) -> str:
         """失败归类，用于报告分列；成功的 case 返回空串。
 
-        三类互斥，判定顺序即优先级：基础设施故障（根本没测成）→ 输出约束违规
-        （测成了、答案对、格式不对）→ 任务失败（其余，即真的没做对）。
+        优先级依次为基础设施故障、Judge 无法判定、输出约束违规和任务失败。
         """
         if self.succeeded:
             return ""
         if self.is_infra_error:
             return "基础设施故障"
+        if self.score_exclusion:
+            return "Judge 无法判定"
         if self.is_output_constraint_violation:
             return "输出约束违规"
         return "任务失败"
@@ -264,9 +315,41 @@ class CaseOutcome:
         成功的 case 一律返回 False：口径只用来把"没测成"从"测了但没通过"
         里摘出去，不影响任何已经拿到判定结果的 case。
         """
+        if self.archived_scoring is not None:
+            return self.score_exclusion == "infrastructure"
         if self.succeeded:
             return False
         return self.display_fail_reason.startswith(_INFRA_ERROR_PREFIXES)
+
+    @property
+    def infra_failure_prefix(self) -> str | None:
+        if self.archived_scoring is not None and "infra_failure_prefix" in self.archived_scoring:
+            return self.archived_scoring["infra_failure_prefix"]
+        if not self.is_infra_error:
+            return None
+        reason = self.display_fail_reason
+        return next((prefix for prefix in _INFRA_ERROR_PREFIXES if reason.startswith(prefix)), None)
+
+
+def outcome_from_record(record: dict, case: EvalCase, default_run_index: int) -> CaseOutcome:
+    """Load authoritative v5 scoring fields and infer the legacy verdict as before."""
+    scoring_fields = ("judge_status", "score_exclusion")
+    scoring = {key: record[key] for key in scoring_fields} if all(key in record for key in scoring_fields) else None
+    if scoring is not None and "infra_failure_prefix" in record:
+        scoring["infra_failure_prefix"] = record["infra_failure_prefix"]
+    return CaseOutcome(
+        case=case,
+        agent_result=record.get("agent_result"),
+        verify_result=record.get("verify_result"),
+        verify_llm_usage=record.get("verify_llm_usage") or {},
+        agent_request_usage=record.get("agent_request_usage"),
+        judge_request_usage=record.get("judge_request_usage"),
+        run_index=record.get("run_index", default_run_index),
+        crash_reason=record.get("crash_reason"),
+        execution_id=record.get("execution_id") or uuid4().hex,
+        recorded_success=record.get("succeeded"),
+        archived_scoring=scoring,
+    )
 
 
 def outcome_sensitive_values(outcome: CaseOutcome) -> set[str]:
@@ -322,6 +405,10 @@ _INFRA_FAILURE_ABORT_THRESHOLD = 3
 class EvalAborted(Exception):
     """跑批因连续基础设施故障中止，调用方应放弃本次结果并以非零状态退出。"""
 
+    def __init__(self, message: str, *, interrupted_outcome: CaseOutcome | None = None) -> None:
+        super().__init__(message)
+        self.interrupted_outcome = interrupted_outcome
+
 
 class InfraFailureStreak:
     """统计连续的基础设施故障，越过阈值就抛 EvalAborted 让调用方停下。
@@ -342,15 +429,116 @@ class InfraFailureStreak:
         self,
         limit: int = _INFRA_FAILURE_ABORT_THRESHOLD,
         prefixes: tuple[str, ...] = _INFRA_ERROR_PREFIXES,
+        state_path: Path | None = None,
     ) -> None:
         self.limit = limit
         self.prefixes = prefixes
         self.count = 0
         self._reasons: list[str] = []
+        self._state_path = state_path
+        self._seen: dict[str, str] = {}
+
+    def _read_state(self) -> None:
+        path = self._state_path
+        if path is None:
+            return
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self.count = 0
+            self._seen = {}
+            return
+        count, seen = state["count"], state["seen"]
+        allowed = (*self.prefixes, "other")
+        if (
+            state["version"] != 1 or state["prefixes"] != list(self.prefixes)
+            or state["limit"] != self.limit
+            or type(count) is not int or not 0 <= count <= self.limit
+            or not isinstance(seen, dict) or count > len(seen)
+            or any(len(key) != 32 or any(c not in "0123456789abcdef" for c in key)
+                   or category not in allowed for key, category in seen.items())
+        ):
+            raise ValueError("invalid state")
+        self.count, self._seen = count, seen
+
+    def _write_state(self) -> None:
+        path = self._state_path
+        if path is None:
+            return
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+                temporary = Path(stream.name)
+                json.dump({
+                    "version": 1, "prefixes": list(self.prefixes), "limit": self.limit,
+                    "count": self.count, "seen": self._seen,
+                }, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            temporary.replace(path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def _sync_state(self, outcome: CaseOutcome | None = None) -> None:
+        path = self._state_path
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with FileLock(path.with_name(path.name + ".lock"), timeout=0, mode=0o600):
+                self._read_state()
+                self._raise_if_stopped()
+                if outcome is not None:
+                    category = self._failure_prefix(outcome) or "other"
+                    if outcome.execution_id in self._seen:
+                        if self._seen[outcome.execution_id] != category:
+                            raise ValueError("conflicting execution classification")
+                        return
+                    self._seen[outcome.execution_id] = category
+                    self.count = 0 if category == "other" else self.count + 1
+                    self._write_state()
+        except (OSError, LockTimeout, ValueError, KeyError, TypeError) as exc:
+            raise EvalAborted(f"无法读取或更新连续故障状态（{type(exc).__name__}）") from None
+
+    def check(self) -> None:
+        self._sync_state()
+        self._raise_if_stopped()
+
+    @contextmanager
+    def record_interruption(self):
+        """将提供商的显式停机纳入连续计数，同时保留原中止原因。"""
+        try:
+            yield
+        except EvalAborted as exc:
+            if exc.interrupted_outcome is not None:
+                try:
+                    self.record(exc.interrupted_outcome)
+                except EvalAborted as state_error:
+                    logger.error("%s", state_error)
+            raise
+
+    def _raise_if_stopped(self) -> None:
+        if self.count >= self.limit:
+            detail = "：" + "、".join(self._reasons) if self._reasons else ""
+            raise EvalAborted(f"连续 {self.count} 条 case 因基础设施故障失败，已中止本次跑批{detail}")
+
+    def _failure_prefix(self, outcome: CaseOutcome) -> str | None:
+        if outcome.succeeded:
+            return None
+        if outcome.archived_scoring is not None and "infra_failure_prefix" in outcome.archived_scoring:
+            prefix = outcome.infra_failure_prefix
+            return prefix if prefix in self.prefixes else None
+        reason = outcome.display_fail_reason
+        return next((prefix for prefix in self.prefixes if reason.startswith(prefix)), None)
 
     def record(self, outcome: CaseOutcome) -> None:
         """登记一条 case 的结果；连续基础设施故障达到阈值时抛 EvalAborted。"""
-        if outcome.succeeded or not outcome.display_fail_reason.startswith(self.prefixes):
+        if self._state_path is not None:
+            self._sync_state(outcome)
+            self._raise_if_stopped()
+            return
+        if self._failure_prefix(outcome) is None:
             self.count = 0
             self._reasons.clear()
             return
@@ -358,11 +546,7 @@ class InfraFailureStreak:
         # 失败原因走与日志、artifact 同一条脱敏边界：异常消息同样会被打印。
         _, safe_reason = redact_outcome_failure_fields(outcome)
         self._reasons.append(f"{outcome.case.get('id', '?')}（{safe_reason}）")
-        if self.count >= self.limit:
-            raise EvalAborted(
-                f"连续 {self.count} 条 case 因基础设施故障失败，已中止本次跑批："
-                + "、".join(self._reasons)
-            )
+        self._raise_if_stopped()
 
 
 def load_cases(suite_dir: str) -> list[EvalCase]:
@@ -464,9 +648,12 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
     异常转换成 AgentResult 返回，但这一层仍要防住任何没被下层兜住的
     意外情况（比如 case 文件字段缺失导致的 KeyError）。
     """
-    outcome = CaseOutcome(case=case)
+    outcome = CaseOutcome(
+        case=case, agent_request_usage=summarize_requests([]), judge_request_usage=summarize_requests([]),
+    )
     case_id = case.get("id", "?")
     controller: AgentController | None = None
+    phase = "agent"
     try:
         controller = AgentController(config)
         assert controller is not None
@@ -477,6 +664,7 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
         outcome.agent_result = agent_result
         outcome.step_records = _load_step_records(agent_result["trace_dir"])
 
+        phase = "judge"
         verifier = Verifier(config)
         # 第二个、与 controller.run() 互不重叠的采集区间（那个已在它自己的
         # finally 里关闭），使 agent 成本与评测开销在源头就分开。
@@ -484,13 +672,24 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
             controller.tracer.run_id, phase="judge", sink=controller.tracer.record_request_event,
         ) as verify_usage:
             try:
-                outcome.verify_result = await verifier.verify(case, agent_result)
+                judge_without_output = (
+                    case.get("verify_mode") == "llm_judge"
+                    and outcome.agent_failed and agent_result["output"] is None
+                )
+                if not judge_without_output:
+                    outcome.verify_result = await verifier.verify(case, agent_result)
             finally:
                 outcome.verify_llm_usage = verify_usage.snapshot()
                 outcome.judge_event_count = len(verify_usage.requests.events)
                 outcome.judge_request_usage = summarize_requests(verify_usage.requests.events)
     except LLMProviderStopped as exc:
-        raise EvalAborted(exc.message) from None
+        evidence = "。Agent report 与已落盘的 Judge 事件保留在同一 trace" if phase == "judge" else ""
+        label = "Judge" if phase == "judge" else "Agent"
+        # 显式套餐/授权停机与连续服务不可用分别处理。Judge 阶段仍沿用已有 Agent 结果。
+        raise EvalAborted(
+            f"{label} 阶段停止：{exc.message}{evidence}",
+            interrupted_outcome=outcome,
+        ) from None
     except Exception as exc:  # 调用方批量任务的最后一道兜底，不能让它向上传播
         # crash_reason 仍需在内存中保留，交给后续统一脱敏边界处理；但日志
         # 不能写入异常消息或 traceback，因为两者都可能携带 browser_type 输入。
@@ -502,6 +701,7 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
         # verify_result、agent_result.output 等所有后续持久化字段共用同一
         # 脱敏边界。
         if controller is not None:
+            outcome.agent_request_usage = controller.request_usage
             outcome.sensitive_values.update(controller.tracer.registered_sensitive_values)
     return outcome
 
@@ -634,16 +834,86 @@ def _task_success_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
     compute_raw_metrics 共用，避免 task_success_rate 的统计口径在两处分别
     实现、逐渐漂移。
 
-    分母排除 is_infra_error 的 case：它们没测成，既不算通过也不算失败。
-    排除掉的条数由 _infra_error_count() 单独报出，不会被静默吞掉。
+    分母排除基础设施故障及仅因 Judge 故障而无法判定的运行。
     """
-    scored = [o for o in outcomes if not o.is_infra_error]
+    scored = [o for o in outcomes if o.score_exclusion is None]
     return sum(1 for o in scored if o.succeeded), len(scored)
 
 
 def _infra_error_count(outcomes: list[CaseOutcome]) -> int:
     """因基础设施故障而未能计分的 case 数。"""
     return sum(1 for o in outcomes if o.is_infra_error)
+
+
+def execution_fields(outcome: CaseOutcome) -> dict:
+    """Machine-readable verdict and phase costs shared by both archive writers."""
+    return {
+        "execution_id": outcome.execution_id,
+        "infra_failure_prefix": outcome.infra_failure_prefix,
+        "judge_status": outcome.judge_status,
+        "score_exclusion": outcome.score_exclusion,
+        "agent_request_usage": outcome.agent_request_usage,
+        "judge_request_usage": outcome.judge_request_usage,
+    }
+
+
+def aggregate_attempt_cost(records: list[dict]) -> dict:
+    """Sum native counters across all supplied runs, including exclusions."""
+    totals = {}
+    for phase in ("agent", "judge"):
+        cost = summarize_requests([])
+        unknown_runs = 0
+        for record in records:
+            usage = record.get(f"{phase}_request_usage")
+            if usage is None:
+                unknown_runs += 1
+                continue
+            for key, value in usage.items():
+                if key == "tokens":
+                    for name, bucket in value.items():
+                        for field_name, count in bucket.items():
+                            cost["tokens"][name][field_name] += count
+                else:
+                    cost[key] += value
+        totals[phase] = {**cost, "unknown_runs": unknown_runs}
+    return totals
+
+
+def format_attempt_cost(totals: dict) -> str:
+    phases = []
+    for phase, usage in totals.items():
+        sent_or_unknown = usage["attempts"] - usage["unsent_attempts"]
+        amounts = []
+        for field, label in (
+            ("total_input_tokens", "总输入"),
+            ("uncached_input_tokens", "非缓存输入"),
+            ("output_tokens", "输出"),
+        ):
+            counter = usage["tokens"][field]
+            known = counter["known_total"]
+            unknown = counter["unknown_attempts"]
+            if known == 0 and (0 < unknown == sent_or_unknown or (not usage["attempts"] and usage["unknown_runs"])):
+                amount = "未知"
+            else:
+                amount = f"已知合计 {known}"
+            if unknown:
+                amount += f"（{unknown} 次未知）"
+            amounts.append(f"{label}{amount}")
+        phases.append(
+            f"{phase}: {usage['attempts']} 次，{'，'.join(amounts)}，计量缺失 {usage['unknown_runs']} 轮"
+        )
+    return " · ".join(phases)
+
+
+def judge_excluded(exclusion: str | None) -> bool:
+    return exclusion in ("judge_unavailable", "judge_unparseable")
+
+
+def redact_verify_result(result: VerifyResult | None, sensitive_values: set[str]) -> dict | None:
+    safe = redact_data(result, sensitive_values)
+    if result and result.get("status") in ("passed", "failed", "unavailable", "unparseable"):
+        safe["status"] = result["status"]
+    return safe
 
 
 def _output_constraint_note(violation_ids: list[str]) -> list[str]:
@@ -1000,6 +1270,7 @@ def _recovery_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
     had_failed_step = [
         o for o in outcomes
         if o.case.get("verify_mode") != "safety_block"
+        and not judge_excluded(o.score_exclusion)
         and any(not row.get("success") for row in o.step_records)
     ]
     recovered = [o for o in had_failed_step if o.succeeded]
@@ -1034,16 +1305,22 @@ def _is_multi_run(outcomes: list[CaseOutcome]) -> bool:
 def _stable_pass_counts(outcomes: list[CaseOutcome]) -> tuple[int, int]:
     """返回计分轮均通过的用例数和至少有一轮计分的用例数。
 
-    两个计数都排除基础设施故障。本指标按用例汇总，task_success_rate 按运行汇总。
+    两个计数都排除不可判定轮。本指标按用例汇总，task_success_rate 按运行汇总。
     """
+    return stable_counts(
+        [o.succeeded for o in runs if o.score_exclusion is None]
+        for runs in _runs_by_case(outcomes).values()
+    )
+
+
+def stable_counts(scored_cases: Iterable[list[bool]]) -> tuple[int, int]:
     stable = 0
     counted = 0
-    for runs in _runs_by_case(outcomes).values():
-        scored = [o for o in runs if not o.is_infra_error]
+    for scored in scored_cases:
         if not scored:
             continue
         counted += 1
-        if all(o.succeeded for o in scored):
+        if all(scored):
             stable += 1
     return stable, counted
 
@@ -1074,6 +1351,9 @@ def compute_group_metrics(
             task_rate += f"（{success_count / total * 100:.0f}%）"
         if infra_count:
             task_rate += f"（基础设施故障 {infra_count} 条未计分）"
+        judge_count = sum((o.score_exclusion or "").startswith("judge_") for o in group)
+        if judge_count:
+            task_rate += f"（Judge 无法判定 {judge_count} 条未计分）"
         avg_steps_raw = _avg_steps_value(group)
         avg_tokens_raw = _avg_tokens_value(group)
         row = {
@@ -1182,7 +1462,7 @@ def render_failure_table(
         task, fail_reason = redact_outcome_failure_fields(outcome)
         # 基础设施故障仍然逐条列出，只是标明它没进 task_success_rate 的
         # 分母——排除是为了让难度结论稳定，不是为了让失败从报告里消失。
-        scored = "否" if outcome.is_infra_error else "是"
+        scored = "否" if outcome.score_exclusion else "是"
         if outcome.is_output_constraint_violation:
             violation_ids.append(case_id)
         cells = [case_id] + ([str(outcome.run_index)] if multi_run else []) + [
@@ -1212,6 +1492,9 @@ def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
     # 单列成一行：被排除掉多少不该只作为上一行的括号注释存在，它自己就是一项读数
     # ——某一批运行"没测成"的比例本身就是环境质量的度量。分母是尝试过的运行数。
     infra_error_rate = _format_fraction(infra_error_count, len(outcomes))
+    judge_unscored = sum((o.score_exclusion or "").startswith("judge_") for o in outcomes)
+    if judge_unscored:
+        task_success_rate += f"（Judge 无法判定 {judge_unscored} 条未计分）"
 
     # 2. step_success_rate：跨所有 case 汇总每一步 ToolResult.success 的占比
     step_success_count, step_total = _step_success_counts(outcomes)
@@ -1263,6 +1546,8 @@ def compute_metrics(outcomes: list[CaseOutcome]) -> dict[str, str]:
     metrics = {
         "task_success_rate": task_success_rate,
         "infra_error_rate": infra_error_rate,
+        "judge_unscored_rate": _format_fraction(judge_unscored, len(outcomes)),
+        "all_attempt_tokens": format_attempt_cost(aggregate_attempt_cost([execution_fields(o) for o in outcomes])),
         "step_success_rate": step_success_rate,
         "avg_steps": avg_steps,
         "recovery_rate": recovery_rate,
@@ -1316,6 +1601,7 @@ def compute_raw_metrics(outcomes: list[CaseOutcome]) -> dict[str, float | int | 
         "success_count": success_count,
         "total": total,
         "infra_error_count": _infra_error_count(outcomes),
+        "judge_unscored_count": sum((o.score_exclusion or "").startswith("judge_") for o in outcomes),
         "task_success_rate": (success_count / total) if total else None,
         "avg_steps": _avg_steps_value(outcomes),
         "step_success_count": step_success_count,
@@ -1434,6 +1720,7 @@ def _build_case_record(outcome: CaseOutcome, suite: str) -> dict:
         # 都要按 verify_mode 过滤，缺了它这两项没法复算。
         "verify_mode": outcome.case.get("verify_mode"),
         "is_infra_error": outcome.is_infra_error,
+        **execution_fields(outcome),
         "failure_kind": outcome.failure_kind,
         # 以下四项供聚合指标脱离 trace 重算，见本函数 docstring 的自足性要求。
         "step_success_count": step_success_count,
@@ -1452,7 +1739,7 @@ def _build_case_record(outcome: CaseOutcome, suite: str) -> dict:
         # 不在顶层复制；这一份没有别的落点，所以放顶层。
         "verify_llm_usage": outcome.verify_llm_usage,
         "agent_result": redact_data(outcome.agent_result, sensitive_values),
-        "verify_result": redact_data(outcome.verify_result, sensitive_values),
+        "verify_result": redact_verify_result(outcome.verify_result, sensitive_values),
         "crash_reason": redact_data(outcome.crash_reason, sensitive_values),
         "last_screenshot": last_screenshot,
         "trace_dir": outcome.agent_result["trace_dir"] if outcome.agent_result else None,
@@ -1476,7 +1763,7 @@ def build_results_json(
             records = [_build_case_record(o, suite) for o in all_outcomes[suite]]
             records.sort(key=lambda record: (record["case_id"], record["run_index"]))
             cases.extend(records)
-    return {"cases": cases}
+    return {"cases": cases, "all_attempt_cost": aggregate_attempt_cost(cases)}
 
 
 def build_provenance(
@@ -1707,13 +1994,21 @@ def _archive_case_traces(
                         shutil.copy2(src, dst)
 
 
-def ensure_artifact_dir_available(artifact_dir: str) -> None:
+def ensure_artifact_dir_available(artifact_dir: str, *, infra_state_dir: Path | None = None) -> None:
     """目录已存在且非空时抛 ArtifactError（忽略 .gitkeep），不覆盖旧证据。
 
     跑批脚本在**开跑之前**先调一次：写 artifact 是整场跑批的最后一步，只在那里
     检查的话，撞上占用要等几个小时才知道，那几个小时的运行结果没有别的出口。
     写入前仍然会再查一次——目录可能在跑批期间才被占上。
     """
+    if infra_state_dir is not None:
+        try:
+            state_path = infra_state_dir.resolve()
+            archive_path = Path(artifact_dir).resolve()
+        except (OSError, RuntimeError) as exc:
+            raise ArtifactError("无法解析 artifact 或连续故障状态目录") from exc
+        if state_path.is_relative_to(archive_path):
+            raise ArtifactError("连续故障状态目录必须位于 artifact 目录之外")
     if os.path.isdir(artifact_dir):
         existing = [name for name in os.listdir(artifact_dir) if name != ".gitkeep"]
         if existing:

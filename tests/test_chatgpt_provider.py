@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import sys
 import time
 from functools import partial
 from pathlib import Path
@@ -138,8 +139,8 @@ async def test_truncated_output_retries_and_counts_as_scored_failure(monkeypatch
     assert "| task_success_rate | 0/1 |" in (archive / "summary.md").read_text()
 
 
-@pytest.mark.parametrize("judge_write_fails", [False, True])
-async def test_run_one_case_journals_judge_retry_separately(monkeypatch, tmp_path, judge_write_fails):
+@pytest.mark.parametrize("judge_write_fails,unexpected_tool", [(False, False), (True, False), (False, True)])
+async def test_run_one_case_journals_judge_retry_separately(monkeypatch, tmp_path, judge_write_fails, unexpected_tool):
     from eval.eval_core import run_one_case
     from agent.request_usage import summarize_requests
     from agent.tracer import TraceLogger
@@ -162,6 +163,12 @@ async def test_run_one_case_journals_judge_retry_separately(monkeypatch, tmp_pat
             "usage": {"output_tokens": output_tokens},
         })
 
+    first_judge_reply = httpx.Response(429, headers={"x-request-id": "judge-429"}, json={"error": {}})
+    if unexpected_tool:
+        first_judge_reply = _sse("response.completed", {
+            "output": [{"type": "function_call", "name": "done", "arguments": "{}"}],
+            "usage": {"output_tokens": 2},
+        })
     responses = iter([
         text_response("读取版本号", 10),
         _sse("response.completed", {
@@ -169,7 +176,7 @@ async def test_run_one_case_journals_judge_retry_separately(monkeypatch, tmp_pat
                         "arguments": json.dumps({"value": "v2.3.1", "reason": "已找到版本号"})}],
             "usage": {"output_tokens": 20},
         }),
-        httpx.Response(429, headers={"x-request-id": "judge-429"}, json={"error": {}}),
+        first_judge_reply,
         text_response(json.dumps({"success": True, "reason": "值一致", "confidence": 1}), 7),
     ])
     _mock_responses(monkeypatch, lambda request: next(responses))
@@ -194,17 +201,23 @@ async def test_run_one_case_journals_judge_retry_separately(monkeypatch, tmp_pat
         assert {event["phase"] for event in judge_events} == {"judge"}
         assert len({event["logical_call_id"] for event in judge_events}) == 1
         assert [(event["attempt"], event["http_status"]) for event in judge_events
-                if event["event"] == "http_response"] == [(1, 429), (2, 200)]
+                if event["event"] == "http_response"] == [(1, first_judge_reply.status_code), (2, 200)]
         assert outcome.judge_event_count == len(judge_events)
         assert judge == summarize_requests(judge_events * 2)
     assert (judge["attempts"], judge["http_responses"], judge["messages"]) == (2, 2, 1)
-    assert judge["tokens"]["output_tokens"] == {"known_total": 7, "unknown_attempts": 1}
+    assert judge["tokens"]["output_tokens"] == {
+        "known_total": 9 if unexpected_tool else 7, "unknown_attempts": int(not unexpected_tool),
+    }
     assert outcome.verify_llm_usage["judge"]["calls"] == 1
     assert "judge" not in report["llm_usage"]
 
 
+@pytest.mark.parametrize("runner", ["eval", "ablation"])
 @pytest.mark.parametrize("during_extract", [False, True])
-async def test_quota_error_ends_eval_without_retry_or_artifact(monkeypatch, tmp_path, during_extract):
+async def test_agent_quota_ends_batch_without_retry_or_artifact(monkeypatch, tmp_path, during_extract, runner):
+    from eval import run_ablation
+    from eval.eval_core import CaseOutcome, InfraFailureStreak
+
     _configure_eval(monkeypatch, tmp_path)
     requests = []
 
@@ -226,12 +239,31 @@ async def test_quota_error_ends_eval_without_retry_or_artifact(monkeypatch, tmp_
 
     _mock_responses(monkeypatch, model)
     archive = tmp_path / "eval-20261209"
+    state_dir = tmp_path / "infra"
+    if runner == "eval":
+        streak = InfraFailureStreak(state_path=state_dir / "eval-local.json")
+        command = run_eval.main_async("local", "L01,L02", artifact_dir=str(archive), infra_state_dir=state_dir)
+    else:
+        monkeypatch.setattr(run_ablation, "_RESULTS_PATH", str(tmp_path / "local_ablation.json"))
+        streak = InfraFailureStreak(
+            prefixes=run_ablation._ABLATION_ABORT_PREFIXES, state_path=state_dir / "ablation-vision.json",
+        )
+        command = run_ablation.main_async("local", "L01,L02", str(archive), 1, [], infra_state_dir=state_dir)
+    failure = {"success": False, "fail_reason": "open_failed: fixture"}
+    for _ in range(2):
+        streak.record(CaseOutcome(case={"id": "L01"}, agent_result=failure))
+    assert streak.count == 2
     with pytest.raises(SystemExit) as exc:
-        await run_eval.main_async("local", "L01,L02", artifact_dir=str(archive))
+        await command
     assert exc.value.code == 1
     assert len(requests) == (3 if during_extract else 1)
     assert not (tmp_path / "eval_summary.md").exists()
+    assert not (tmp_path / "local_ablation.json").exists()
     assert not archive.exists()
+    streak.check()
+    assert streak.count == 0
+    streak.record(CaseOutcome(case={"id": "L01"}, agent_result=failure))
+    assert streak.count == 1
 
 
 async def test_image_input_and_usage_keep_cached_tokens_separate(monkeypatch):
@@ -678,3 +710,291 @@ async def test_decoded_rate_limit_without_usage_records_absence(monkeypatch):
             caller_name="WebPlanner", parse_response=lambda msg: msg, model="test", messages=[])
     assert [e["usage_present"] for e in acc.requests.events if e["event"] == "native_response"] == [False]
     assert acc.snapshot() == {}
+
+
+@pytest.mark.parametrize("runner", ["eval", "ablation"])
+@pytest.mark.parametrize("judge_reply", [
+    "pass", "negative", "timeout", "invalid", "sse_invalid", "sse_decoder_limit", "quota",
+    "quota_after_malformed", "quota_after_bad_completion_metadata", "sse_malformed_before_completion", "exact",
+    "quota_after_bad_failure", "sse_bad_terminal_then_timeout", "sse_null_then_timeout",
+    "sse_completion", "sse_incomplete", "sse_output",
+    "sse_incomplete_details", "sse_nested_output", "sse_bad_content_block",
+    "sse_bad_event_type", "sse_unknown_event_type", "sse_unexpected_tool", "sse_custom_tool", "sse_top_level_usage",
+    "sse_split_usage", "sse_overlapping_usage",
+    "sse_array", "sse_null",
+    "exact_with_null",
+    pytest.param("sse_deep", marks=pytest.mark.skipif(
+        sys.version_info >= (3, 15), reason="Python 3.15 accepts this JSON nesting depth",
+    )),
+    "agent_failure", "agent_crash",
+])
+async def test_step2_verdict_and_attempt_cost_through_runners(monkeypatch, tmp_path, runner, judge_reply):
+    from eval import run_ablation
+
+    _configure_eval(monkeypatch, tmp_path)
+    monkeypatch.setenv("WEBAGENT_LLM_RETRY", "1")
+    monkeypatch.setenv("WEBAGENT_PLANNING_MODE", "split")
+    monkeypatch.setattr(run_ablation, "_RESULTS_PATH", str(tmp_path / "local_ablation.json"))
+    if judge_reply == "agent_failure":
+        from agent.agent_controller import AgentController
+
+        finalize = AgentController._finalize
+
+        def finish_with_failure(controller, **kwargs):
+            return finalize(controller, **{**kwargs, "success": False, "fail_reason": "max_steps_reached"})
+
+        monkeypatch.setattr(AgentController, "_finalize", finish_with_failure)
+    if judge_reply == "agent_crash":
+        from agent.tracer import TraceLogger
+
+        def fail_step_write(*args, **kwargs):
+            raise OSError("mock step trace write failure")
+
+        monkeypatch.setattr(TraceLogger, "record", fail_step_write)
+    no_judge = judge_reply in {"exact", "exact_with_null", "agent_crash"}
+    usage_in_both_locations = judge_reply in {"sse_split_usage", "sse_overlapping_usage"}
+    succeeds = judge_reply in {"pass", "exact", "exact_with_null", "sse_unknown_event_type"} or usage_in_both_locations
+    case_id = "L01" if no_judge else "L05"
+    calls = []
+    per_run = 2 if no_judge else 3
+    quota_stop = judge_reply in {
+        "quota", "quota_after_malformed", "quota_after_bad_completion_metadata", "quota_after_bad_failure",
+    }
+    verdict_item = {
+        "type": "message",
+        "content": [{"type": "output_text", "text": '{"success":true,"reason":"ok","confidence":1}'}],
+    }
+    malformed_sse = {
+        "sse_invalid": "{",
+        "sse_deep": "[" * 2000 + "0" + "]" * 2000,
+        "sse_decoder_limit": '{"count":' + "9" * 5000 + "}",
+        "sse_completion": '{"type":"response.completed","response":[]}',
+        "sse_incomplete": '{"type":"response.incomplete"}',
+        "sse_output": '{"type":"response.completed","response":{"output":{}}}',
+        "sse_incomplete_details": '{"type":"response.incomplete","response":{"incomplete_details":[]}}',
+        "sse_nested_output": '{"type":"response.completed","response":{"output":[{"type":"message","content":{}}]}}',
+        "sse_bad_content_block": json.dumps({
+            "type": "response.completed",
+            "response": {"output": [{"type": "message", "content": [
+                {"type": 17},
+                {"type": "output_text", "text": '{"success":true,"reason":"ok","confidence":1}'},
+            ]}]},
+        }),
+        "sse_bad_event_type": '{"type":null,"response":{"usage":{"output_tokens":7}}}',
+        "sse_unexpected_tool": json.dumps({
+            "type": "response.completed",
+            "response": {
+                "output": [
+                    {"type": "function_call", "name": "done", "arguments": "[" * 2000 + "0" + "]" * 2000},
+                    verdict_item,
+                ],
+                "usage": {"output_tokens": 7},
+            },
+        }),
+        "sse_custom_tool": json.dumps({
+            "type": "response.completed",
+            "response": {
+                "output": [{"type": "custom_tool_call", "name": "unexpected", "input": ""}, verdict_item],
+                "usage": {"output_tokens": 7},
+            },
+        }),
+        "sse_top_level_usage": '{"type":"response.completed","response":{"output":{}},"usage":{"output_tokens":7}}',
+        "sse_array": "[]",
+        "sse_null": "null",
+    }
+
+    class MalformedThenTimeout(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            if judge_reply == "sse_null_then_timeout":
+                yield b"data: null\n\n"
+            else:
+                yield _sse("response.completed", {"output": {}, "usage": {"output_tokens": 7}}).content
+            raise httpx.ReadTimeout("mock timeout draining malformed completion")
+
+    def model(request):
+        position = len(calls) % per_run
+        calls.append(position)
+        if position == 0:
+            item = {"type": "message", "content": [{"type": "output_text", "text": "读取版本号"}]}
+        elif position == 1:
+            item = {"type": "function_call", "name": "done", "arguments":
+                    json.dumps({"value": "v2.3.1", "reason": "已找到版本号"})}
+        elif judge_reply in {"timeout", "agent_failure"}:
+            raise httpx.ReadTimeout("mock read timeout", request=request)
+        elif judge_reply in {"sse_bad_terminal_then_timeout", "sse_null_then_timeout"}:
+            return httpx.Response(200, stream=MalformedThenTimeout())
+        elif judge_reply in malformed_sse:
+            return httpx.Response(200, text=f"data: {malformed_sse[judge_reply]}\n\n")
+        elif usage_in_both_locations:
+            inner_usage = {"input_tokens": 11}
+            outer_usage = {"output_tokens": 7}
+            if judge_reply == "sse_overlapping_usage":
+                inner_usage["output_tokens"] = 7
+                outer_usage["input_tokens"] = 13
+            event = {"type": "response.completed", "usage": outer_usage,
+                     "response": {"output": [verdict_item], "usage": inner_usage}}
+            return httpx.Response(200, text=f"data: {json.dumps(event)}\n\n")
+        elif quota_stop:
+            response = _sse("response.failed", {
+                "error": {"code": "subscription_sharing_usage_limit_exceeded"},
+                "usage": {"output_tokens": 7},
+            })
+            if judge_reply == "quota_after_malformed":
+                return httpx.Response(200, text="data: null\n\n" + response.text)
+            if judge_reply == "quota_after_bad_failure":
+                return httpx.Response(200, text='data: {"type":"response.failed","response":null}\n\n' + response.text)
+            if judge_reply == "quota_after_bad_completion_metadata":
+                invalid_completion = _sse("response.completed", {
+                    "model": 17,
+                    "output": [{"type": "message", "content": [
+                        {"type": "output_text", "text": '{"success":true,"reason":"ok","confidence":1}'},
+                    ]}],
+                })
+                return httpx.Response(200, text=invalid_completion.text + response.text)
+            return response
+        else:
+            value = "invalid judge response" if judge_reply == "invalid" else json.dumps({
+                "success": succeeds or judge_reply == "sse_malformed_before_completion",
+                "reason": "判题结果", "confidence": 1,
+            })
+            item = {"type": "message", "content": [{"type": "output_text", "text": value}]}
+        output = [{"type": "reasoning"}, item] if judge_reply == "pass" and position == 2 else [item]
+        response = _sse("response.completed", {"output": output, "usage": {"output_tokens": 7}})
+        if judge_reply == "exact_with_null":
+            prefix = 'data: null\n\ndata: {"type":"response.completed","response":null}\n\n'
+            return httpx.Response(200, text=prefix + response.text)
+        if judge_reply == "sse_unknown_event_type" and position == 2:
+            return httpx.Response(200, text='data: {"type":"future.event"}\n\n' + response.text)
+        if judge_reply == "sse_malformed_before_completion" and position == 2:
+            return httpx.Response(200, text="data: {\n\n" + response.text)
+        return response
+
+    _mock_responses(monkeypatch, model)
+    archive = tmp_path / "eval-20261216"
+    state_options = {}
+    if quota_stop:
+        from eval.eval_core import CaseOutcome, InfraFailureStreak
+
+        state_dir = tmp_path / "infra"
+        state_options["infra_state_dir"] = state_dir
+        if runner == "eval":
+            streak = InfraFailureStreak(state_path=state_dir / "eval-local.json")
+        else:
+            streak = InfraFailureStreak(
+                prefixes=run_ablation._ABLATION_ABORT_PREFIXES, state_path=state_dir / "ablation-vision.json",
+            )
+        failure = {"success": False, "fail_reason": "open_failed: fixture"}
+        for _ in range(2):
+            streak.record(CaseOutcome(case={"id": case_id}, agent_result=failure))
+        assert streak.count == 2
+    if runner == "eval":
+        command = run_eval.main_async("local", case_id, artifact_dir=str(archive), **state_options)
+    else:
+        command = run_ablation.main_async("local", case_id, str(archive), 1, [], **state_options)
+    if quota_stop:
+        with pytest.raises(SystemExit) as exc:
+            await command
+        assert exc.value.code == 1
+        assert calls == [0, 1, 2]
+        assert not archive.exists()
+        assert not (tmp_path / "local_ablation.json").exists()
+        directory, = list((tmp_path / "traces").rglob("report.json"))
+        report = json.loads(directory.read_text())
+        assert report["success"]
+        journal = directory.with_name("requests.jsonl")
+        events = [json.loads(line) for line in journal.read_text().splitlines()]
+        assert any(event["phase"] == "judge" and event["event"] == "http_response" for event in events)
+        metered, = [
+            event for event in events
+            if event["phase"] == "judge" and event["event"] == "native_response"
+            and event["tokens"]["output_tokens"] is not None
+        ]
+        assert metered["terminal"] and metered["tokens"]["output_tokens"] == 7
+        streak.check()
+        assert streak.count == 0
+        streak.record(CaseOutcome(case={"id": case_id}, agent_result=failure))
+        assert streak.count == 1
+        return
+
+    await command
+    status = {
+        "pass": "passed", "negative": "failed", "timeout": "unavailable",
+        "sse_unknown_event_type": "passed",
+        "sse_split_usage": "passed", "sse_overlapping_usage": "passed",
+        "invalid": "unparseable",
+        "exact": "not_run", "exact_with_null": "not_run", "agent_failure": "unavailable", "agent_crash": "not_run",
+    }.get(judge_reply, "unparseable")
+    unscored = status == "unparseable" or judge_reply == "timeout"
+    if runner == "eval":
+        payload = json.loads((archive / "results.json").read_text())
+        records = payload["cases"]
+        assert len(records) == 1
+        row_prefix = f"| task_success_rate | {int(succeeds)}/{int(not unscored)}"
+        assert row_prefix in (archive / "summary.md").read_text()
+    else:
+        payload = json.loads((archive / "ablation_results.json").read_text())
+        records = [group["cases"][0]["runs"][0] for group in payload["groups"].values()]
+        assert len(records) == 2
+        for group in payload["groups"].values():
+            assert group["total"] == int(not unscored)
+            assert group["success_count"] == int(succeeds)
+    assert len(calls) == len(records) * per_run
+    for record in records:
+        assert record["judge_status"] == status
+        assert record["score_exclusion"] == (f"judge_{status}" if unscored else None)
+        assert record["agent_request_usage"]["attempts"] == 2
+        assert record["judge_request_usage"]["attempts"] == (0 if no_judge else 1)
+        if usage_in_both_locations:
+            tokens = record["judge_request_usage"]["tokens"]
+            assert tokens["total_input_tokens"] == {"known_total": 11, "unknown_attempts": 0}
+            assert tokens["output_tokens"] == {"known_total": 7, "unknown_attempts": 0}
+        if judge_reply == "agent_crash":
+            agent_success = record["agent_result"] if runner == "eval" else record["agent_success"]
+            assert agent_success is None
+        if judge_reply == "agent_failure":
+            fail_reason = record["agent_result"]["fail_reason"] if runner == "eval" else record["agent_fail_reason"]
+            assert fail_reason == "max_steps_reached"
+    cost = payload["all_attempt_cost"]
+    assert cost["agent"]["tokens"]["output_tokens"]["known_total"] == 14 * len(records)
+    known_judge_output = {
+        "pass", "negative", "invalid", "sse_unknown_event_type",
+        "sse_bad_event_type", "sse_malformed_before_completion", "sse_unexpected_tool", "sse_bad_terminal_then_timeout",
+        "sse_custom_tool", "sse_top_level_usage",
+        "sse_split_usage", "sse_overlapping_usage",
+    }
+    unknown_judge_output = (
+        judge_reply in {"agent_failure", "sse_bad_event_type"}
+        or (unscored and judge_reply not in known_judge_output)
+    )
+    assert cost["judge"]["tokens"]["output_tokens"] == {
+        "known_total": 7 * len(records) if judge_reply in known_judge_output else 0,
+        "unknown_attempts": len(records) if unknown_judge_output else 0,
+    }
+
+
+@pytest.mark.parametrize("runner", ["eval", "ablation"])
+@pytest.mark.parametrize("state_location", ["same", "child", "symlink"])
+async def test_step2_rejects_state_inside_artifact_before_dispatch(monkeypatch, tmp_path, runner, state_location):
+    from eval import run_ablation
+
+    artifact = tmp_path / "eval-20261217"
+    artifact.mkdir()
+    if state_location == "same":
+        state_dir = artifact
+    elif state_location == "child":
+        state_dir = artifact / "state"
+    else:
+        state_dir = tmp_path / "state-alias"
+        state_dir.symlink_to(artifact, target_is_directory=True)
+    run = AsyncMock()
+    module = run_eval if runner == "eval" else run_ablation
+    monkeypatch.setattr(module, "run_one_case", run)
+    if runner == "eval":
+        command = run_eval.main_async("local", "L01", str(artifact), infra_state_dir=state_dir)
+    else:
+        command = run_ablation.main_async("local", "L01", str(artifact), 1, [], infra_state_dir=state_dir)
+    with pytest.raises(SystemExit) as stopped:
+        await command
+    assert stopped.value.code == 1
+    run.assert_not_awaited()
+    assert not list(artifact.iterdir())

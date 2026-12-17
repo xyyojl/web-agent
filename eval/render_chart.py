@@ -36,6 +36,8 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     _runs_by_case,
     _stable_pass_counts,
     _task_success_counts,
+    judge_excluded,
+    outcome_from_record,
     split_level_curve_scope,
     CaseOutcome,
 )
@@ -83,14 +85,7 @@ def _outcomes_from_results(results: dict) -> list[CaseOutcome]:
             "verify_mode": record.get("verify_mode"),
             "task": "",
         }
-        outcome = CaseOutcome(
-            case=case,
-            agent_result=record.get("agent_result"),
-            verify_result=record.get("verify_result"),
-            run_index=record.get("run_index", 1),
-        )
-        outcome.crash_reason = record.get("crash_reason")
-        outcomes.append(outcome)
+        outcomes.append(outcome_from_record(record, case, default_run_index=1))
     return outcomes
 
 
@@ -122,11 +117,17 @@ def compute_level_series(outcomes: list[CaseOutcome], suite: str | None = "local
             "level": level,
             "success": success,
             "total": total,
-            "ratio": (success / total) if total else 0.0,
+            "ratio": (success / total) if total else None,
             "stable": stable,
-            "case_count": counted or len(_runs_by_case(group)),
+            "case_count": counted,
+            "scope_case_count": len(_runs_by_case(group)),
+            "judge_unscored": sum(judge_excluded(o.score_exclusion) for o in group),
         })
     return series
+
+
+def _format_ratio(ratio: float | None) -> str:
+    return f"{ratio:.0%}" if ratio is not None else "N/A"
 
 
 def _bar_path(x: float, y: float, width: float, height: float) -> str:
@@ -171,15 +172,14 @@ def _scope_note(
     public_tally: tuple[int, int, int] | None,
     safety_tally: tuple[int, int, int] | None = None,
 ) -> str:
-    local_cases = sum(int(row["case_count"]) for row in series)
+    local_cases = sum(int(row.get("scope_case_count", row["case_count"])) for row in series)
     note = f"统计范围：本地自建 {local_cases} 条"
     excluded = []
-    if public_tally and public_tally[1]:
-        success, total, cases = public_tally
-        excluded.append(f"公开网站 {cases} 条（{success}/{total} 通过）")
-    if safety_tally and safety_tally[1]:
-        success, total, cases = safety_tally
-        excluded.append(f"安全拦截 {cases} 条（{success}/{total} 通过）")
+    for label, tally in (("公开网站", public_tally), ("安全拦截", safety_tally)):
+        if tally and tally[2]:
+            success, total, cases = tally
+            score = f"{success}/{total} 通过" if total else "N/A"
+            excluded.append(f"{label} {cases} 条（{score}）")
     if excluded:
         note += "。另行统计" + "、".join(excluded)
     return note
@@ -258,7 +258,7 @@ def render_svg(
 
     alt = "；".join(
         f"{row['level']} {row['success']}/{row['total']}"
-        f"（{row['ratio'] * 100:.0f}%）" for row in series
+        f"（{_format_ratio(row['ratio'])}）" for row in series
     )
     lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{_WIDTH}" height="{height}" '
@@ -288,7 +288,9 @@ def render_svg(
     for idx, row in enumerate(series):
         top = header_h + idx * _ROW_H
         bar_y = top + 6
-        width = _BAR_MAX_W * row["ratio"]
+        ratio = row["ratio"]
+        width = _BAR_MAX_W * (ratio or 0)
+        percentage = _format_ratio(ratio)
         label_x = _BAR_X + max(width, 0) + 12
         lines.append(
             f'<text x="{_PAD_X}" y="{bar_y + 19}" font-family="-apple-system,BlinkMacSystemFont,'
@@ -307,11 +309,13 @@ def render_svg(
         lines.append(
             f'<text x="{label_x:.1f}" y="{bar_y + 18}" font-family="-apple-system,'
             f'BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="14" '
-            f'font-weight="600" fill="{_TEXT_PRIMARY}">{row["ratio"] * 100:.0f}%</text>'
+            f'font-weight="600" fill="{_TEXT_PRIMARY}">{percentage}</text>'
         )
         detail = f'{row["success"]}/{row["total"]} 次计分运行'
         if run_count > 1:
             detail += f' · {row["stable"]}/{row["case_count"]} 条计分轮均通过'
+        if row.get("judge_unscored"):
+            detail += f' · Judge 无法判定 {row["judge_unscored"]} 次'
         lines.append(
             f'<text x="{_BAR_X}" y="{bar_y + _BAR_H + 17}" font-family="-apple-system,'
             f'BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="12" '

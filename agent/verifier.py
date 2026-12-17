@@ -12,7 +12,7 @@ import re
 from typing import Any
 
 import jsonschema
-from anthropic.types import Message, MessageParam, TextBlock
+from anthropic.types import Message, MessageParam, RedactedThinkingBlock, TextBlock, ThinkingBlock
 from genson import SchemaBuilder
 
 from agent.config import AgentConfig
@@ -274,6 +274,7 @@ class Verifier:
                 reason=f"{vr['reason']} (possible_live_drift=true)",
                 confidence=vr["confidence"],
             )
+        vr.setdefault("status", "passed" if vr["success"] else "failed")
         return vr
 
     @staticmethod
@@ -400,12 +401,22 @@ class Verifier:
             # 空内容 / 非法 JSON（且兜底正则也未命中）/ 字段缺失或类型不对。
             # 三种情况都通过 LLMOutputRetry 统一交给 LLMClient 重试，
             # 而不是立即判负。
-            raw_text = "".join(
-                block.text for block in message.content if isinstance(block, TextBlock)
-            ).strip()
+            content = getattr(message, "content", None)
+            if not isinstance(content, list):
+                raise LLMOutputRetry("LLM Judge 返回了无效的消息内容")
+            chunks = []
+            for block in content:
+                if isinstance(block, TextBlock):
+                    text = getattr(block, "text", None)
+                    if not isinstance(text, str):
+                        raise LLMOutputRetry("LLM Judge 返回了无效的文本块")
+                    chunks.append(text)
+                elif not isinstance(block, (ThinkingBlock, RedactedThinkingBlock)):
+                    raise LLMOutputRetry("LLM Judge 返回了意外的内容块")
+            raw_text = "".join(chunks).strip()
 
             if not raw_text:
-                block_types = [type(block).__name__ for block in message.content]
+                block_types = [type(block).__name__ for block in content]
                 logger.warning(
                     "LLM Judge 返回内容为空，stop_reason=%s，content=%s",
                     message.stop_reason, block_types,
@@ -423,18 +434,17 @@ class Verifier:
                 repaired = _repair_judge_json(raw_text)
                 if repaired is None:
                     raise LLMOutputRetry(
-                        f"LLM Judge 输出无法解析为 JSON 且兜底修复也未命中: {raw_text[:200]!r}"
+                        "LLM Judge 输出无法解析为 JSON"
                     ) from exc
                 logger.warning(
-                    "LLM Judge 输出不是合法 JSON（%s），已通过兜底修复正则恢复三个字段，"
-                    "原始输出: %r",
-                    exc,
-                    raw_text,
+                    "LLM Judge 输出不是合法 JSON，已通过兜底修复恢复字段",
                 )
                 parsed = repaired
+            except (ValueError, RecursionError) as exc:
+                raise LLMOutputRetry("LLM Judge 输出超出 JSON 解码限制") from exc
 
             if not isinstance(parsed, dict):
-                raise LLMOutputRetry(f"LLM Judge 输出不是 JSON 对象: {parsed!r}")
+                raise LLMOutputRetry("LLM Judge 输出不是 JSON 对象")
 
             judged_success = parsed.get("success")
             judged_reason = parsed.get("reason")
@@ -445,8 +455,9 @@ class Verifier:
                 or not isinstance(judged_reason, str)
                 or not isinstance(judged_confidence, (int, float))
                 or isinstance(judged_confidence, bool)
+                or not 0 <= judged_confidence <= 1
             ):
-                raise LLMOutputRetry(f"LLM Judge 输出字段缺失或类型不对: {parsed!r}")
+                raise LLMOutputRetry("LLM Judge 输出字段缺失或类型不对")
 
             return parsed
 
@@ -454,6 +465,7 @@ class Verifier:
             judge_output = await self._llm.call_with_retry(
                 caller_name="LLM Judge",
                 parse_response=_parse_judge,
+                retry_malformed_response=True,
                 model=self.config.model,
                 # 512 tokens 在实测中不够用。
                 # 调大到 1024 留出安全余量，仍远小于会显著增加延迟/成本的量级。
@@ -463,12 +475,14 @@ class Verifier:
             )
         except LLMProviderStopped:
             raise
-        except LLMError as llm_exc:
-            # 缺 API Key、网络/API 错误耗尽重试、输出格式问题耗尽重试——
-            # 统一在这里退化成 VerifyResult(success=False, ...)，
-            # verify() 本身不会因 llm_judge 抛出未捕获异常。
+        except (LLMError, json.JSONDecodeError, TimeoutError) as exc:
+            malformed = isinstance(exc, json.JSONDecodeError) or (
+                isinstance(exc, LLMError) and exc.stage == "parse"
+            )
             return VerifyResult(
-                case_id=case["id"], success=False, reason=llm_exc.message, confidence=0.0
+                case_id=case["id"], success=False, confidence=0.0,
+                status="unparseable" if malformed else "unavailable",
+                reason="Judge 响应无法解析" if malformed else "Judge 请求未返回可用判定",
             )
 
         return VerifyResult(
