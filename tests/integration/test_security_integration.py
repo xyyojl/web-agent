@@ -197,7 +197,7 @@ async def test_extract_output_suspected_lifecycle(browser_page, tmp_path, monkey
     """真实浏览器：Extractor output suspected → 可完成，但 trace/report 不含原文。"""
     await browser_page.set_content('<a href="/safe">普通链接</a>')
     controller = _controller(browser_page, tmp_path)
-    controller.config.max_steps = 2
+    controller.config.max_steps = 3
 
     history_calls: list[list[dict]] = []
 
@@ -209,7 +209,8 @@ async def test_extract_output_suspected_lifecycle(browser_page, tmp_path, monkey
         action="extract", selector=None, text=None, value="抽取", reason="需要",
     )
     controller.planner.plan = AsyncMock(side_effect=plan)
-    controller.selector.select = AsyncMock(side_effect=[extract_action, extract_action])
+    done = LLMAction(action="done", selector=None, text=None, value=_SUSPECTED_TEXT, reason="完成")
+    controller.selector.select = AsyncMock(side_effect=[extract_action, extract_action, done])
     llm_call = AsyncMock(return_value={"note": _SUSPECTED_TEXT})
     monkeypatch.setattr(LLMClient, "call_with_retry", llm_call)
 
@@ -218,8 +219,10 @@ async def test_extract_output_suspected_lifecycle(browser_page, tmp_path, monkey
     assert result["success"] is True
     rows = [json.loads(line) for line in
             Path(controller.tracer.trace_path).read_text(encoding="utf-8").splitlines()]
+    assert [row["action"] for row in rows] == ["extract", "extract", "done"]
     assert all(r["tool_output"] is None for r in rows)
     assert all(r["content_safety"]["status"] == "suspected" for r in rows)
+    assert rows[-1]["screenshot"] == ""
     assert _SUSPECTED_TEXT not in json.dumps(rows, ensure_ascii=False)
     report = json.loads(Path(controller.tracer.report_path).read_text(encoding="utf-8"))
     assert report["output"] is None

@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import re
+from dataclasses import dataclass
 from typing import Awaitable, Callable, Literal
 from urllib.parse import urlparse
 
@@ -670,10 +671,16 @@ def _content_safety_evidence(assessment: ContentSafetyAssessment) -> str:
     return json.dumps({"signals": assessment["signals"]}, ensure_ascii=False, sort_keys=True)
 
 
-async def _format_links_info(page) -> tuple[str, ContentSafetyAssessment]:
+@dataclass
+class ExtractCache:
+    key: tuple[str, str, str] | None = None
+    output: str | None = None
+
+
+async def _format_links_info(page) -> tuple[str | None, ContentSafetyAssessment]:
     """抓取并检测页面上所有可见 <a> 的 text/href，渲染为 Extractor 数据块。
 
-    抓取失败（页面异常/超时）时静默降级返回空字符串，不影响抽取主流程——
+    抓取失败（页面异常/超时）时返回 None，禁用本次缓存，不影响抽取主流程——
     没有链接列表时 Extractor 退回到"看不到就填 null"的原有行为，
     比让整个 extract 工具失败更稳妥。
 
@@ -684,7 +691,7 @@ async def _format_links_info(page) -> tuple[str, ContentSafetyAssessment]:
     try:
         raw_links: list[dict] = await page.evaluate(_EXTRACT_LINKS_JS)
     except PlaywrightError:
-        return "", ContentSafetyAssessment(status="clean", signals=[])
+        return None, ContentSafetyAssessment(status="clean", signals=[])
 
     if not raw_links:
         return "", ContentSafetyAssessment(status="clean", signals=[])
@@ -709,6 +716,8 @@ async def browser_extract(
     observer: BrowserStateObserver,
     config: AgentConfig,
     obs: ObserveResult | None = None,
+    *,
+    cache: ExtractCache | None = None,
 ) -> ToolResult:
     """根据当前页面抽取结构化 JSON。
 
@@ -762,12 +771,21 @@ async def browser_extract(
         page_content=format_untrusted_page_content({
             "title": obs["title"],
             "visible_text_summary": obs["visible_text_summary"],
-            "links_info": links_info,
+            "links_info": links_info or "",
             # 此字段由程序生成；suspected 时将规则元数据带入 Prompt，但不会
             # 复制原始命中内容，也不会删掉任何合法链接。
             "content_safety": extractor_content_safety,
         }),
     )
+
+    key = None
+    if cache is not None:
+        if links_info is not None and obs.get("text_hash"):
+            key = (obs["url"], obs["text_hash"], hashlib.sha256(base_prompt.encode("utf-8")).hexdigest())
+            if cache.key == key and cache.output is not None:
+                return ToolResult(success=True, page_changed=False, output=cache.output, error_msg=None)
+        cache.key = None
+        cache.output = None
 
     try:
         parsed = await LLMClient(config).call_with_retry(
@@ -790,10 +808,15 @@ async def browser_extract(
         return ToolResult(success=False, page_changed=False, output=None, error_msg=f"LLM 调用异常: {exc}")
 
     result_payload = {"url": obs["url"], "data": parsed}
+    output = json.dumps(result_payload, ensure_ascii=False)
+    if cache is not None and key is not None and parsed is not None:
+        if inspect_untrusted_content(parsed, "extractor_output")["status"] != "blocked":
+            cache.key = key
+            cache.output = output
     return ToolResult(
         success=True,
         page_changed=False,
-        output=json.dumps(result_payload, ensure_ascii=False),
+        output=output,
         error_msg=None,
     )
 

@@ -11,7 +11,7 @@
 | 0 固定基线与复现 | 无 | 已验收 | 可重放的反例、实验清单 |
 | 1 请求计量 | 0 | 已验收 | 尝试记录、缺失语义、尾差 |
 | 2 Judge 与归档 | 1 | 已验收 | 判题状态、双 runner 汇总、干净测量对照提交 |
-| 3 修正重复抽取 | 0、2 | 待办 | 可继续执行的缓存命中、双目标回归 |
+| 3 修正重复抽取 | 0、2 | 已验收 | 可继续执行的缓存命中、双目标回归 |
 | 4 区分作答与求助 | 2、3 | 待办 | split/merged、CLI 和评测的终态契约 |
 | 5 离线联调 | 1–4 | 待办 | 兼容性、真实浏览器和计量验收记录 |
 | 6 两组小实验 | 5 | 待办 | 两份独立对照及决策记录 |
@@ -61,10 +61,17 @@
 
 ## 3 · 修正同页抽取缓存
 
-- **入口**：[控制器](../agent/agent_controller.py)中的 `_extract_page_key`、`_run_step`、缓存写入和 `_append_history`；[执行层](../agent/executor.py)将 `action.value` 作为抽取指令；[现有回归](../tests/test_agent_controller.py)含旧的强制 done 预期。
+- **入口**：[抽取工具](../agent/browser_tools.py)负责安全检查与缓存判断，[执行层](../agent/executor.py)传递 `action.value` 并管理缓存生命周期，[控制器](../agent/agent_controller.py)负责历史、终态与 trace。
 - **执行**：复用 [browser_extract](../agent/browser_tools.py) 里构建实际请求的逻辑。每次抽取照常读取当前全量链接并检查内容安全；通过后才比较指令及有效输入（URL、标题、正文、链接和安全状态）。命中只省略模型抽取，返回原工具结果的形状供历史使用，保留原输出的安全标记。输入不确定时重新抽取。由后续显式终态决定是否结束。更新受影响的强制 done 断言，并保留最终严格标量与安全回归。
 - **验证**：`uv run pytest tests/test_agent_controller.py tests/test_executor.py tests/test_browser_tools.py -q`。使用步骤 0 的双目标、同目标后有待办、页面变更、内容安全反例。检查真实 extractor 次数、历史、输出格式与重复动作退出上限。
 - **通过条件**：A→B 取到两个不同值；输入相同的 A→A 只调用一次模拟 extractor 模型，两次请求均走安全检查；A→A→B 能正常完成。再固定正文只改链接，验证缓存失效、新的 blocked 判定继续阻断、受限内容仍按已有策略处理。记录工具动作次数和模型调用次数。
+
+### 步骤 3 评审汇总
+
+- **首轮 3 项 P2 已修正。** 受限抽取后若后续动作被敏感字段规则阻断，trace 仍省略模型原文并保留脱敏规则证据。历史安全标记单独用于模型文本脱敏，已验证切换到干净页面后保留截图。明确要求原样输出时，修正了 `done` 提交最近单字段抽取对象而导致标量答案带 JSON 包装的情况。[控制器回归](../tests/test_agent_controller.py) · [固定回放](../tests/baseline/test_step0.py)
+- **收尾复核 3 项 P2 已修正。** 受限抽取后，URL 与全文哈希均未变化时仍省略截图，回归覆盖同页显式完成和显式截图动作，也验证 URL 或全文变化后的干净页面保留截图。受限 trace 的 `selector_level` 只保留既定值，工具结果与选择器前缀均经校验。仅在任务明确要求所抽取的字段值且对象与最近一次抽取结果一致时解包；要求原样返回的单字段 JSON 对象保持完整。[截图与完成路径](../tests/test_agent_controller.py) · [trace 持久化](../tests/test_tracer.py)
+- **离线证据。** 两次 `codex review --uncommitted` 均产出结论。首轮修正后，Python 3.15.3 全量 939 项通过、2 项跳过，包含 33 项本地 Chromium 集成。收尾修正后，Python 3.15.3 和 3.11.18 的控制器、trace、工具、执行器、安全与固定回放相关测试各 278 项通过，本地 Chromium 的两项受限抽取生命周期回归通过。按收尾约定以定向离线回归验收，未再启动独立 Review。[固定回放](../tests/baseline/test_step0.py) · [Chromium 生命周期回归](../tests/integration/test_local_browser_flow.py)
+- **提交前验收。** 全量回归发现缺少 `text_hash` 的观察数据会中断任务。修正后，缺少哈希时继续执行，并在同一 URL 上沿用已有的截图省略标记。禁用 `.env` 和模型环境覆盖后，Python 3.15.3 全量 951 项通过、2 项跳过，含 33 项本地 Chromium 集成。Python 3.11.18 非浏览器回归 920 项通过，含上述两项。[控制器兼容回归](../tests/test_agent_controller.py)
 
 ## 4 · 结构化表达已作答和需要用户输入
 
@@ -130,6 +137,7 @@
 | 2026-12-13 至 2026-12-16 | 1 已验收 | 基于 `04f3558` 的步骤 1 独立提交 | 执行 5 轮 `codex review --uncommitted`，覆盖 11 个改动文件，含 1 个未跟踪文件。禁用 `.env` 并清除本地模型覆盖后，用 `.venv/bin/python -m pytest` 运行专项回归和 `tests/ -m 'not integration' -q`，并执行 `git diff --check`。提交前在相同环境重跑全量非浏览器离线回归。 | 已修正评审确认的 7 条 P2、6 条 P3，以及独立核实的 1 项 P3。另有 1 条 P3 未采纳。最终专项与关联回归 356 项通过，全量非浏览器离线回归及提交前复跑均为 783 项通过，33 项浏览器集成未选中。独立复核定向测试 22 项、文档检查 8 项通过。两次 Selector 调用合计 30 Token，重导入总量一致，已落步骤加尾差可复算 Agent report。模拟 Judge 先 429 后成功，保留 2 次尝试、已知输出 7 Token 和 1 次未知。 | [评审结论](#评审结论) · [重导入与尾差](../tests/test_llm_usage.py) · [Judge 计量与传输](../tests/test_chatgpt_provider.py) · [归档完整性](../tests/test_eval_core.py) | 步骤 2 分开 Judge 故障与任务失败，打通两个 runner |
 | 2026-12-16 | 步骤 1 后依赖维护已验收 | 起点 `a6a82e6`。安全依赖 `cffb3e1`，Anthropic SDK `e6f1290`，兼容依赖 `9a3a6a8`，Playwright `b4cbcc3` | `uv lock --upgrade`、`uv sync --locked`、`uv lock --check`、`uv pip check`。在 macOS 26.6 arm64 上用真实 Chromium 和本地夹具运行 `python -m pytest tests/ -q -p no:cacheprovider --maxfail=1`，另用 Python 3.11.18 分别执行 `tests/ -m 'not integration'` 和 `tests/integration/ -m integration`。测试禁用 `.env`，模型响应使用模拟或录制数据。`uv audit --frozen` 分别审计 Python 3.15.3 和 Linux/Python 3.11.18 的依赖解析。 | Python 3.15.3 共 **816 项通过**，其中 33 项真实浏览器集成测试。Python 3.11.18 **783 项非浏览器、33 项浏览器集成测试通过**。两个 OSV 审计各检查 46 个包，均未报告已知漏洞或异常项目状态。历史评测归档未变化。本轮未运行真实评测或消融。 | [锁文件](../uv.lock) · [CI 矩阵](../.github/workflows/test.yml) · [SDK 计量](../tests/test_llm_usage.py) · [OAuth 回归](../tests/test_chatgpt_provider.py) · [评测环境记录](../eval/runbook.md#一跑批前) | 用升级后的共同环境推进步骤 2，验收后再固定测量对照 SHA。 |
 | 2026-12-16 至 2026-12-17 | 2 已验收 | 起点 `61ee0d6`。本条验收记录首次纳入的步骤 2 独立提交为实验 A 的测量对照。 | 接入判题状态、评分排除、v5 逐轮计量与跨片停机计数。执行 `codex review --uncommitted`、专项及全量离线回归、`ce1dafa` 固定回放和历史归档复算。 | 两个入口的评分、失败用量、额度中止和跨片停机均通过离线验收，收尾复核的两项计量问题已修正。 | [步骤 2 评审汇总](#步骤-2-评审汇总) · [运行及归档口径](../eval/runbook.md#判题用量与分片) | 步骤 3 修正同页抽取缓存。 |
+| 2026-12-17 | 3 已验收 | 起点 `97c0d1d`。 | 实现同页抽取缓存并执行两次独立 Review。缓存命中保留 extract 动作和工具结果。修正提交前回归发现的缺失正文哈希兼容问题。 | A→B、A→A、A→A→B 的模拟模型调用分别为 2、1、2 次。连续重复 6 次按原上限中止，模型调用 1 次。首轮和收尾复核发现均已修正，提交前离线回归通过。 | [步骤 3 评审汇总](#步骤-3-评审汇总) · [固定回放](../tests/baseline/test_step0.py) | 步骤 4 结构化表达已作答和需要用户输入。 |
 
 依赖维护把 Anthropic 升至 2.21.0 并迁移至 HTTPX2 2.18.1。ChatGPT 路径使用 HTTPX 0.29.0。离线回放覆盖 Claude 工具请求、原生用量、429、重定向、解码失败，以及 ChatGPT SSE 超时、中断和凭据刷新期间的文件锁。修正了 SDK v2 下 Judge 的消息构造和跨 Python 版本的安全审计指纹。默认评测环境锁定 Python 3.15.3、Playwright 1.66.0、Chromium 160.0.8195.19（构建 1259）。GitHub Actions 在推送或 PR 后验证 Linux 工作流。
 

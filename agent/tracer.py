@@ -289,6 +289,9 @@ class TraceLogger:
         action: LLMAction,
         result: ToolResult,
         content_safety: ContentSafetyAssessment | None = None,
+        *,
+        restricted_history: bool = False,
+        safe_safety_evidence: str | None = None,
     ) -> None:
         """追加写入一行 trace 记录。
 
@@ -300,6 +303,8 @@ class TraceLogger:
         安全约束（Implementation Contract）：
         - 不记录 browser_type() 的输入文本值（action["text"] 不写入 trace）
         - 不记录 .env、认证 token、cookie、Authorization header
+        - 受限历史只影响模型生成字段；当前观察决定截图是否落盘。
+          安全中止可传入已最小化的规则证据。
         """
         if action.get("action") == "type":
             self.register_sensitive_value(action.get("text"))
@@ -317,11 +322,12 @@ class TraceLogger:
             "content_safety", ContentSafetyAssessment(status="clean", signals=[])
         )
         suspected = effective_safety["status"] == "suspected"
+        redact_model_text = suspected or restricted_history
         suspected_extract = suspected and any(
             signal["source"] == "extractor_output"
             for signal in effective_safety["signals"]
         )
-        if suspected_extract:
+        if suspected_extract or restricted_history:
             # extractor_output 的信号 hash 已在 content_safety 中持久化；不能
             # 再通过 ToolResult.output 反向写入命中的原文。
             tool_output, tool_output_truncated, tool_output_sha256 = None, False, None
@@ -344,22 +350,28 @@ class TraceLogger:
         # 做 Unicode 转义中和，确保模型复述的 </trusted_user_task> 等
         # 边界标签不以原始形式进入 trace JSONL。suspected 策略的固定
         # 替换文本不含 <>&，中和函数对它们是幂等的。
+        error_msg = result.get("error_msg")
+        if redact_model_text and error_msg:
+            error_msg = safe_safety_evidence or _SUSPECTED_ERROR
+        selector_level = self._resolve_selector_level(action, result)
+        if redact_model_text and selector_level not in ("css", "text", "role", "raw"):
+            selector_level = None
         entry = {
             # --- 现有顶层字段（保留，向后兼容） ---
             "run_id": self.run_id,
             "step": step,
             "timestamp": self._now_iso(),
             "url": obs.get("url"),
-            "plan": self._neutralize(self._redact(_SUSPECTED_PLAN if suspected else plan)),
+            "plan": self._neutralize(self._redact(_SUSPECTED_PLAN if redact_model_text else plan)),
             "action": action.get("action"),
             # type action 的 selector 也可能复述输入值；和 plan/reason/error
             # 一样经过已登记值的脱敏 + 边界标签中和，保留正常 selector 供安全复盘。
-            "selector": None if suspected else self._neutralize(self._redact(action.get("selector"))),
-            "selector_level": self._resolve_selector_level(action, result),
+            "selector": None if redact_model_text else self._neutralize(self._redact(action.get("selector"))),
+            "selector_level": selector_level,
             "success": result.get("success"),
             "page_changed": result.get("page_changed"),
-            "error_msg": self._neutralize(self._redact(_SUSPECTED_ERROR if suspected and result.get("error_msg") else result.get("error_msg"))),
-            "reason": self._neutralize(self._redact(_SUSPECTED_REASON if suspected else action.get("reason"))),
+            "error_msg": self._neutralize(self._redact(error_msg)),
+            "reason": self._neutralize(self._redact(_SUSPECTED_REASON if redact_model_text else action.get("reason"))),
             "screenshot": screenshot_path,
             "screenshot_omission_reason": screenshot_omission_reason,
             "duration_ms": duration_ms,

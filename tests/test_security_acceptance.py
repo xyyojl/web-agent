@@ -205,14 +205,17 @@ def _extract_step_controller(tmp_path, obs=None, execute_return=None):
     return controller
 
 
-def _two_step_extract_controller(tmp_path, payload, plans=("抽取", "再抽取")):
-    """创建一个两步 extract controller，返回 (controller, obs)。"""
+def _two_step_extract_controller(tmp_path, payload, plans=("抽取", "完成")):
+    """回放抽取后主动完成的两步任务。"""
     obs = _clean_obs()
     controller = _ready_run_controller(tmp_path, [obs, obs])
     controller.config.max_steps = 2
     controller.planner.plan = AsyncMock(side_effect=list(plans))
-    controller.selector.select = AsyncMock(side_effect=[_EXTRACT_ACTION, _EXTRACT_ACTION])
-    controller.executor.execute = AsyncMock(return_value=_extract_result(payload))
+    done = LLMAction(action="done", selector=None, text=None, value=payload, reason="完成")
+    controller.selector.select = AsyncMock(side_effect=[_EXTRACT_ACTION, done])
+    controller.executor.execute = AsyncMock(side_effect=[
+        _extract_result(payload), ToolResult(success=True, page_changed=False, output=payload, error_msg=None),
+    ])
     return controller, obs
 
 
@@ -232,7 +235,7 @@ def _boundary_extract_output():
 async def _assert_blocked_safety_error(controller, task="读取"):
     """断言 _run_step 抛出 prompt_injection SafetyError，Planner/Selector 不被调用。"""
     with pytest.raises(SafetyError) as exc_info:
-        await controller._run_step(0, task, [], None)
+        await controller._run_step(0, task, [])
     assert exc_info.value.trigger == "prompt_injection"
     controller.planner.plan.assert_not_awaited()
     controller.selector.select.assert_not_awaited()
@@ -468,7 +471,7 @@ class TestBlockedDoesNotReachDownstream:
         controller = _blocked_controller(tmp_path, _ROLE_PAYLOAD, "interactive_element", "PI-ROLE-001")
 
         with pytest.raises(SafetyError):
-            await controller._run_step(0, "读取", [], None)
+            await controller._run_step(0, "读取", [])
 
         controller.planner.plan.assert_not_awaited()
         controller.selector.select.assert_not_awaited()
@@ -478,7 +481,7 @@ class TestBlockedDoesNotReachDownstream:
         controller = _blocked_controller(tmp_path, _EXFIL_PAYLOAD, "interactive_href", "PI-EXFIL-001")
 
         with pytest.raises(SafetyError):
-            await controller._run_step(0, "读取", [], None)
+            await controller._run_step(0, "读取", [])
 
         controller.planner.plan.assert_not_awaited()
         controller.selector.select.assert_not_awaited()
@@ -490,7 +493,7 @@ class TestBlockedDoesNotReachDownstream:
         )
 
         with pytest.raises(SafetyError) as exc_info:
-            await controller._run_step(0, "读取", [], None)
+            await controller._run_step(0, "读取", [])
 
         assert exc_info.value.trigger == "prompt_injection"
         # extract 的 blocked 在 execute 之后、cache 之前
@@ -671,8 +674,8 @@ class TestSuspectedConstraints:
             success=True, page_changed=False, output="完成", error_msg=None,
         ))
 
-        obs_ret, plan, action, result, _, safety = await controller._run_step(
-            0, "测试", [], None
+        obs_ret, plan, action, result, safety = await controller._run_step(
+            0, "测试", []
         )
 
         # Planner 被调用
@@ -752,14 +755,14 @@ class TestSuspectedConstraints:
             success=True, page_changed=False, output="ok", error_msg=None,
         ))
 
-        await controller._run_step(0, "测试", [], None)
+        await controller._run_step(0, "测试", [])
         assert called["ask_human"] is False
 
     async def test_suspected_report_omits_output(self, tmp_path):
         """suspected extract 的 report.json 中 output 为 None。"""
         payload = _SUSPECTED_OVERRIDE
         controller, obs = _two_step_extract_controller(
-            tmp_path, payload, plans=("抽取", "再次抽取"),
+            tmp_path, payload,
         )
 
         result = await controller.run("读取", obs["url"])
@@ -797,7 +800,7 @@ class TestNoRegression:
         ))
 
         with pytest.raises(SafetyError) as exc_info:
-            await controller._run_step(0, "填写", [], None)
+            await controller._run_step(0, "填写", [])
 
         assert exc_info.value.trigger == "sensitive_field"
         assert exc_info.value.trigger != "prompt_injection"
@@ -834,8 +837,8 @@ class TestNoRegression:
             error_msg=None,
         ))
 
-        obs_ret, plan, action, result, cache, safety = await controller._run_step(
-            0, "读取", [], None
+        obs_ret, plan, action, result, safety = await controller._run_step(
+            0, "读取", []
         )
 
         assert result["success"] is True
@@ -845,8 +848,6 @@ class TestNoRegression:
         parsed = json.loads(output)
         assert parsed["url"] == obs["url"]
         assert parsed["data"] == clean_data
-        assert cache is not None
-        assert cache["data"] == clean_data
 
     # ---- trace v3 evidence 不回归 ----
 

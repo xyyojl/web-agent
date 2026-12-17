@@ -458,7 +458,7 @@ class BrowserStateObserver:
         raw_text: str = await page.evaluate(_EXTRACT_TEXT_JS)
         # 必须在截断之前对完整 raw_text 求 hash：visible_text_summary 会被
         # 截到 obs_text_limit（默认 3000）字符，如果拿截断后的文本去判断
-        # "页面是否变化"（见 agent_controller._extract_page_key），两次
+        # "页面是否变化"（例如 browser_extract 的缓存判断），两次
         # observe 只要前 3000 字符恰好相同，截断之后发生的真实变化
         # （比如表格追加了新行）就会被吞掉，出现假阳性。text_hash 覆盖
         # 完整文本，不受截断影响。

@@ -13,7 +13,6 @@ import json
 import logging
 import re
 import time
-from typing import cast
 
 from agent.action_selector import ActionSelector
 from agent.config import AgentConfig
@@ -30,7 +29,7 @@ from agent.observer import BrowserStateObserver, inspect_untrusted_content
 from agent.planner import WebPlanner
 from agent.prompts import format_untrusted_page_content, neutralize_boundary_tags
 from agent.tracer import TraceLogger
-from agent.types import AgentResult, ConfirmedStepFact, ContentSafetyAssessment, ContentSafetySignal, LLMAction, ObserveResult, ToolResult
+from agent.types import AgentResult, ConfirmedStepFact, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +146,7 @@ def _safe_sensitive_field_selector(selector: str | None) -> str:
     return "".join(safe_parts)
 
 
-def _sensitive_field_error_msg(exc: SafetyError) -> str:
+def _sensitive_field_error_msg(exc: SafetyError, *, include_selector: bool = True) -> str:
     """构造可复盘且不含页面属性原文的 DS-R2 trace 错误摘要。"""
     raw_evidence = exc.context.get("evidence")
     if not isinstance(raw_evidence, str):
@@ -157,6 +156,8 @@ def _sensitive_field_error_msg(exc: SafetyError) -> str:
         # 某个抛错点把原始属性值放进 context，就经由异常收尾泄露到 trace。
         evidence = ", ".join(_SENSITIVE_FIELD_EVIDENCE.findall(raw_evidence))
         evidence = evidence or "rule=unavailable"
+    if not include_selector:
+        return f"safety_violation: sensitive_field; evidence={evidence}"
     selector = _safe_sensitive_field_selector(exc.selector)
     return f"safety_violation: sensitive_field; selector={selector}; evidence={evidence}"
 
@@ -248,7 +249,21 @@ def _strip_structural_prefix(text: str) -> str:
     return _STRUCTURAL_PREFIX_RE.sub("", text, count=1)
 
 
-def _normalize_strict_done_value(task: str, value: str) -> str:
+def _requests_field_value(task: str, name: str) -> bool:
+    """仅匹配明确要求该字段值的指令。"""
+    if not name.strip():
+        return False
+    field = rf'["“「`]?{re.escape(name)}["”」`]?'
+    return bool(re.search(
+        rf"(?:只输出|仅返回|原样返回|逐字返回)\s*{field}\s*(?:的?值|本身)(?=$|[，。；,\s.!?])"
+        rf"|\bonly\s+(?:output|return)\s+(?:the\s+)?"
+        rf"(?:{field}\s+value|value\s+of\s+(?:the\s+)?{field}(?:\s+field)?)"
+        rf"(?=$|[,.!?;]|\s+(?:exactly|as\s+shown|without)\b)",
+        task, re.IGNORECASE,
+    ))
+
+
+def _normalize_strict_done_value(task: str, value: str, last_extract: str | None = None) -> str:
     """移除严格原样输出中模型附加的一层展示包装。
 
     只在任务明确要求原样/仅输出时生效，避免普通问答中本来有语义的反引号或
@@ -281,6 +296,17 @@ def _normalize_strict_done_value(task: str, value: str) -> str:
             continue
 
         break
+    if not normalized.startswith("{"):
+        return normalized
+    extracted = _unwrap_extract_data(last_extract)
+    if isinstance(extracted, dict) and len(extracted) == 1:
+        name, scalar = next(iter(extracted.items()))
+        if isinstance(scalar, str) and _requests_field_value(task, name):
+            try:
+                if json.loads(normalized) == extracted:
+                    return scalar
+            except (ValueError, RecursionError):
+                pass
     return normalized
 
 
@@ -299,30 +325,10 @@ def _find_element_role(obs: ObserveResult, selector: str | None) -> str | None:
     return None
 
 
-def _extract_page_key(obs: ObserveResult) -> tuple[str, str]:
-    """用 (url, text_hash) 作为"页面状态是否发生变化"的判定依据。
-
-    extract 是纯读取动作，不改变页面；只要这两项都没变，说明自上次成功
-    extract 以来页面没有任何新信息出现——在这种前提下，无论 Planner/
-    ActionSelector 这次给 extract 起的 instruction 措辞跟上次差多少
-    （遣词造句差异不代表页面上真的有"新的可提取内容"），第二次调用都
-    不可能从同一份静态文本里榨出实质不同的正确数据，纯属重复劳动。
-
-    这里特意用 text_hash 而不是 visible_text_summary：后者会被
-    observer 截断到 obs_text_limit（默认 3000）字符，如果两次页面
-    截断后的前缀恰好相同，但真实变化发生在截断点之后（比如表格分页
-    追加了新行），拿截断后的文本比较会把这次变化误判为"页面没变"，
-    错误地跳过本该重新执行的 extract。text_hash 是在 observer 截断
-    之前，对完整可见文本算出来的 hash，覆盖不到截断丢掉的部分不存在，
-    能避免这种假阳性。
-    """
-    return obs["url"], obs["text_hash"]
-
-
 def _unwrap_extract_data(output: str | None) -> object | None:
     """从 browser_extract 按 TOOL-001 契约返回的 {"url":..., "data":...}
     中取出 data 部分。取不出（output 为空/非法 JSON/没有 data 键）时返回 None，
-    调用方应放弃走自动短路路径，退回原有流程。
+    调用方只检测可解包的抽取结果。
     """
     if not output:
         return None
@@ -333,20 +339,6 @@ def _unwrap_extract_data(output: str | None) -> object | None:
     if not isinstance(parsed, dict) or "data" not in parsed:
         return None
     return parsed["data"]
-
-
-def _strict_scalar_extract_output(task: str, data: object) -> str | None:
-    """严格原样输出任务只在 extract data 唯一标量时确定性解包。
-
-    这避免重复 extract 缓存收尾把 {"install_command": "..."} 重新编码为
-    JSON，而不为多字段/结构化任务猜测输出格式。
-    """
-    if not _STRICT_RAW_OUTPUT_RE.search(task):
-        return None
-    if not isinstance(data, dict) or len(data) != 1:
-        return None
-    value = next(iter(data.values()))
-    return value if isinstance(value, str) else None
 
 
 def _unique_prompt_output(task: str, obs: ObserveResult) -> str | None:
@@ -477,6 +469,7 @@ class AgentController:
         self._url: str = ""
         self._run_start_time: float = time.monotonic()
         self._report_content_safety: ContentSafetyAssessment | None = None
+        self._flagged_extract_pages: dict[tuple[str, str], ContentSafetyAssessment] = {}
         # 与 _task_id / _url 同理的安全兜底，避免 _finalize 在 run() 尚未执行时
         # 因属性不存在而抛 AttributeError。
         self._llm_usage: LLMUsageAccumulator = LLMUsageAccumulator()
@@ -506,6 +499,7 @@ class AgentController:
         self._task_id = task_id
         self._url = url
         self._report_content_safety = None
+        self._flagged_extract_pages.clear()
         # task 中的密码/凭据值可能在当前 action.type 的 text 之前就被 Planner
         # 复述；必须在任何 plan/reason 持久化之前登记进脱敏集合。
         self.tracer.register_task_sensitive_values(task)
@@ -521,6 +515,7 @@ class AgentController:
         )
 
         history: list[dict] = []
+        last_extract: str | None = None
         fail_count = 0
         # 记录最近的动作签名，用于检测"连续重复同一个动作、页面毫无进展"的死循环。
         recent_action_signatures: list[tuple] = []
@@ -531,10 +526,6 @@ class AgentController:
         # 错误结论。必须对比"现在"和"任务刚开始时"，才能识别出"其实早就
         # 已经变了，只是后面几次重复点击没有再带来新变化"这种情况。
         baseline_visible_text: str | None = None
-        # extract 去重缓存：记录"最近一次成功 extract 时的页面状态 + 拿到的
-        # 干净数据"。传给 _run_step，供其在真正调用 LLM/浏览器执行 extract
-        # 之前做确定性拦截判断。None 表示还没有任何成功的 extract。
-        extract_cache: dict[str, object] | None = None
         # 独立于 LLM history 的结构化事实：仅成功执行的动作和已验证页面
         # 事实可写入，解释型任务收尾时绝不把失败计划当成事实。
         confirmed_facts: list[ConfirmedStepFact] = []
@@ -572,9 +563,7 @@ class AgentController:
 
             for step in range(self.config.max_steps):
                 try:
-                    obs, plan, action, result, extract_cache, content_safety = await self._run_step(
-                        step, task, history, extract_cache
-                    )
+                    obs, plan, action, result, content_safety = await self._run_step(step, task, history)
                 except SafetyError as exc:
                     logger.warning("任务在第 %d 步命中安全拦截，终止", step)
                     return self._finalize(
@@ -612,11 +601,13 @@ class AgentController:
                         fail_reason=f"unexpected_error: {exc}",
                     )
 
+                if action["action"] == "extract" and result["success"]:
+                    last_extract = result.get("output")
                 if action["action"] == "done" and result["success"]:
                     done_value = action["value"]
                     assert done_value is not None
                     completed_value = _complete_done_value(task, done_value, confirmed_facts)
-                    completed_value = _normalize_strict_done_value(task, completed_value)
+                    completed_value = _normalize_strict_done_value(task, completed_value, last_extract)
                     if completed_value != done_value:
                         action = LLMAction(
                             action="done", selector=action["selector"], text=action["text"],
@@ -631,7 +622,11 @@ class AgentController:
                 if fact is not None:
                     confirmed_facts.append(fact)
 
-                self.tracer.record(step, obs, plan, action, result, content_safety=content_safety)
+                # 后续步骤可从 history 复述受限抽取内容，trace 沿用其省略策略。
+                self.tracer.record(
+                    step, obs, plan, action, result, content_safety=content_safety,
+                    restricted_history=self._report_content_safety is not None,
+                )
 
                 if baseline_visible_text is None:
                     baseline_visible_text = obs["visible_text_summary"]
@@ -713,26 +708,8 @@ class AgentController:
         step: int,
         task: str,
         history: list[dict],
-        extract_cache: dict[str, object] | None,
-    ) -> tuple[ObserveResult, str, LLMAction, ToolResult, dict[str, object] | None, ContentSafetyAssessment]:
-        """单步执行：观察 -> 规划 -> 决策 -> [去重拦截] -> 执行。
-
-        extract 去重拦截是本方法与纯 Prompt 方案的本质区别：Prompt 提示
-        （PLANNER_SYSTEM / history 提醒）只能降低模型重复调用 extract 的
-        概率，无法保证杜绝——模型仍然可能在措辞、上下文理解上出现偏差而
-        忽略提示。这里在 ActionSelector 已经选出 action，但*执行之前*
-        插入一层确定性判断：只要页面状态（url + visible_text_summary）
-        与上一次成功 extract 时完全一致，无论这次 instruction 措辞如何，
-        都直接判定为重复请求——不再消耗一次真实的 LLM 抽取调用，而是复用
-        缓存数据，把这一步的 action 强制改写成 done，交给 run() 的主循环
-        正常收尾。这一步是纯代码判断，不依赖也不信任模型自己的判断，
-        因此不会因为模型行为的不确定性而失效。
-
-        step：run() 主循环里的步数索引，只在 execute() 抛出 SafetyError
-        时才用到——那种情况下 _run_step 不会正常返回，run() 里统一记录
-        trace 的那一行代码到不了，只能在这里补记一笔，需要 step 拼进
-        trace 记录里。正常返回路径不使用这个参数。
-        """
+    ) -> tuple[ObserveResult, str, LLMAction, ToolResult, ContentSafetyAssessment]:
+        """观察、规划并执行一个动作，保留本步的安全证据。"""
         assert self.executor.page is not None  # run() 已确保 open() 成功，帮助类型收窄
         obs = await self.observer.observe(self.executor.page)
         content_safety: ContentSafetyAssessment = obs.get("content_safety", ContentSafetyAssessment(status="clean", signals=[]))
@@ -740,6 +717,21 @@ class AgentController:
             evidence = self._content_safety_evidence(content_safety)
             self.tracer.record_safety_event(step, obs, "prompt_injection", evidence)
             raise SafetyError("检测到网页内容指令注入，拒绝继续执行", trigger="prompt_injection", evidence=evidence)
+        # URL 与全文哈希匹配时，当前摘要可能仍然看不到此前抽取发现的内容。
+        page_url = obs["url"]
+        text_hash = obs.get("text_hash") or ""
+        page_key = (page_url, text_hash)
+        previous_extract_safety = (
+            self._flagged_extract_pages.get(page_key)
+            or self._flagged_extract_pages.get((page_url, ""))
+        )
+        if not text_hash and previous_extract_safety is None:
+            previous_extract_safety = next(
+                (safety for (url, _), safety in self._flagged_extract_pages.items() if url == page_url),
+                None,
+            )
+        if previous_extract_safety is not None and content_safety["status"] == "clean":
+            content_safety = previous_extract_safety
         plan, action = await self.decider.decide(task, obs, history)
 
         # 对“返回提示文字”的窄语义，Observer 已提供唯一的 [提示] 结构标注。
@@ -768,45 +760,7 @@ class AgentController:
                         "文本或底层 value）。"
                     ),
                 )
-                return obs, plan, action, forced_result, extract_cache, content_safety
-
-        if action["action"] == "extract" and extract_cache is not None:
-            if _extract_page_key(obs) == extract_cache["page_key"]:
-                logger.info(
-                    "检测到重复的 extract 请求（页面状态与上次成功 extract 时"
-                    "完全一致），跳过真实抽取调用，直接用缓存数据收尾任务。"
-                )
-                cached_output = _strict_scalar_extract_output(task, extract_cache["data"])
-                forced_done = LLMAction(
-                    action="done",
-                    selector=None,
-                    text=None,
-                    value=cached_output or json.dumps(extract_cache["data"], ensure_ascii=False),
-                    reason=(
-                        "系统检测到与上一次成功 extract 完全重复的请求"
-                        "（页面状态未发生任何变化），数据已在上一步获取，"
-                        "自动判定任务完成，避免无意义的重复抽取。"
-                    ),
-                )
-                forced_result = ToolResult(
-                    success=True,
-                    page_changed=False,
-                    output=forced_done["value"],
-                    error_msg=None,
-                )
-                cached_safety = extract_cache.get("content_safety")
-                if (
-                    isinstance(cached_safety, dict)
-                    and cached_safety.get("status") == "suspected"
-                    and isinstance(cached_safety.get("signals"), list)
-                ):
-                    # suspected extract 的缓存只在内存中复用；后续 forced-done
-                    # trace 仍需带回这组安全状态，避免从缓存重新持久化原文。
-                    content_safety = ContentSafetyAssessment(
-                        status="suspected",
-                        signals=cast(list[ContentSafetySignal], cached_safety["signals"]),
-                    )
-                return obs, plan, forced_done, forced_result, extract_cache, content_safety
+                return obs, plan, action, forced_result, content_safety
 
         if action["action"] == "screenshot" and content_safety["status"] != "clean":
             # 不能让显式 screenshot 动作绕过 Observer 对 suspected/blocked
@@ -816,7 +770,7 @@ class AgentController:
                 page_changed=False,
                 output=None,
                 error_msg="当前页面内容安全状态异常，未保存截图",
-            ), extract_cache, content_safety
+            ), content_safety
 
         if action["action"] == "type":
             # 在工具调用前登记，保证 SafetyError 路径的 report/trace 同样能清洗回显。
@@ -839,8 +793,10 @@ class AgentController:
                 )
             else:
                 trace_action = action
+                restricted_history = self._report_content_safety is not None
+                redact_trace = restricted_history or content_safety["status"] == "suspected"
                 error_msg = (
-                    _sensitive_field_error_msg(exc)
+                    _sensitive_field_error_msg(exc, include_selector=not redact_trace)
                     if exc.trigger == "sensitive_field"
                     else f"safety_violation: {exc.message}"
                 )
@@ -861,13 +817,16 @@ class AgentController:
                     output=None,
                     error_msg=error_msg,
                 )
-                self.tracer.record(step, obs, plan, trace_action, blocked_result)
+                self.tracer.record(
+                    step, obs, plan, trace_action, blocked_result, content_safety=content_safety,
+                    restricted_history=restricted_history,
+                    safe_safety_evidence=error_msg if redact_trace and exc.trigger == "sensitive_field" else None,
+                )
             raise
 
         # browser_extract 会把全量链接检测结果合并回同一个 observation，避免
         # 改动其公开返回契约；让 suspected 信号也能进入本步 trace/history。
         content_safety = obs.get("content_safety", content_safety)
-        updated_cache = extract_cache
         if action["action"] == "extract" and result["success"]:
             data = _unwrap_extract_data(result.get("output"))
             if data is not None:
@@ -883,20 +842,18 @@ class AgentController:
                     self.tracer.record(
                         step, obs, plan, action, blocked_result,
                         content_safety=extract_safety,
+                        restricted_history=self._report_content_safety is not None,
+                        safe_safety_evidence="safety_violation: prompt_injection",
                     )
                     raise SafetyError("检测到网页内容指令注入，拒绝继续执行", trigger="prompt_injection", evidence=evidence)
                 if extract_safety["status"] == "suspected":
                     content_safety = ContentSafetyAssessment(status="suspected", signals=[*content_safety["signals"], *extract_safety["signals"]])
                     self._report_content_safety = extract_safety
-                    updated_cache = {
-                        "page_key": _extract_page_key(obs),
-                        "data": data,
-                        "content_safety": extract_safety,
-                    }
-                else:
-                    updated_cache = {"page_key": _extract_page_key(obs), "data": data}
-
-        return obs, plan, action, result, updated_cache, content_safety
+        if action["action"] == "extract" and content_safety["status"] == "suspected":
+            self._flagged_extract_pages[page_key] = content_safety
+        elif previous_extract_safety is not None and content_safety["status"] == "clean":
+            content_safety = previous_extract_safety
+        return obs, plan, action, result, content_safety
 
     @staticmethod
     def _content_safety_evidence(assessment: ContentSafetyAssessment) -> str:

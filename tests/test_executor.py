@@ -192,7 +192,7 @@ async def test_execute_extract_passes_provided_obs_without_reobserving(tmp_path)
 
     assert result["success"] is True
     mock_extract.assert_awaited_once_with(
-        executor.page, "抓取标题", executor.observer, executor.config, obs=obs
+        executor.page, "抓取标题", executor.observer, executor.config, obs=obs, cache=executor._extract_cache
     )
 
 
@@ -205,7 +205,7 @@ async def test_execute_extract_without_obs_falls_back_to_internal_observe(tmp_pa
 
     assert result["success"] is True
     mock_extract.assert_awaited_once_with(
-        executor.page, "抓取标题", executor.observer, executor.config
+        executor.page, "抓取标题", executor.observer, executor.config, cache=executor._extract_cache
     )
 
 

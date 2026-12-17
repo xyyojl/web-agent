@@ -498,21 +498,24 @@ async def test_extract_output_suspected_lifecycle(browser_page, tmp_path, monkey
         "value": "抽取链接", "reason": "读取链接数据",
     }
     controller.planner.plan = AsyncMock(side_effect=plan)
-    controller.selector.select = AsyncMock(side_effect=[extract_action, extract_action])
+    done = {"action": "done", "selector": None, "text": None, "value": payload, "reason": "完成"}
+    controller.selector.select = AsyncMock(side_effect=[extract_action, extract_action, done])
     llm_call, result, trace, report = await _run_extract_task(
         controller, browser_page, payload, monkeypatch
     )
     rows = [json.loads(line) for line in trace.splitlines()]
     assert result["success"] is True
-    assert len(history_calls) == 2
+    assert len(history_calls) == 3
     assert "内容安全状态: suspected" in history_calls[1][0]["content"]
     history_output = history_calls[1][1]["content"]
     assert history_output.count("<untrusted_page_content") == 1
     assert history_output.count("</untrusted_page_content>") == 1
     assert payload in history_output
-    assert rows[-1]["action"] == "done"
+    assert [row["action"] for row in rows] == ["extract", "extract", "done"]
     assert all(row["tool_output"] is None for row in rows)
     assert all(row["content_safety"]["status"] == "suspected" for row in rows)
+    assert rows[-1]["screenshot_omission_reason"] == "content_safety_suspected"
+    assert report["last_screenshot"] is None
     assert payload not in trace
     assert report["output"] is None
     assert payload not in json.dumps(report, ensure_ascii=False)

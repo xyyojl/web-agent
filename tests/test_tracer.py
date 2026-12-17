@@ -6,6 +6,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from agent.tracer import TraceLogger
 from agent.types import AgentResult, ContentSafetyAssessment, ContentSafetySignal, ContentSafetySource, LLMAction, ObserveResult, ToolResult
 
@@ -122,6 +124,25 @@ def test_resolve_selector_level_non_click_action_uses_selector_prefix():
     result: ToolResult = {"success": True, "page_changed": False, "output": json.dumps({"selector_level": "role"}), "error_msg": None}
     # 非 click 动作忽略 output 里的 selector_level，直接按 selector 前缀猜测
     assert TraceLogger._resolve_selector_level(action, result) == "css"
+
+
+@pytest.mark.parametrize(("selector", "tool_level", "expected"), [
+    ("fixture restricted text=target", None, None),
+    ("css=#target", "fixture restricted text", None),
+    ("css=#target", "role", "role"),
+    ("text=target", None, "text"),
+])
+def test_restricted_trace_only_retains_known_selector_level(tmp_path, selector, tool_level, expected):
+    tracer = TraceLogger(base_dir=str(tmp_path))
+    obs = {"url": "https://fixture.test", "title": "Fixture", "visible_text_summary": "",
+           "text_hash": "fixture", "interactive_elements": [], "screenshot_path": ""}
+    action = LLMAction(action="click", selector=selector, text=None, value=None, reason="fixture")
+    output = json.dumps({"selector_level": tool_level}) if tool_level is not None else None
+    result = ToolResult(success=True, page_changed=False, output=output, error_msg=None)
+    tracer.record(0, obs, "fixture", action, result, restricted_history=True)
+    with open(tracer.trace_path, encoding="utf-8") as stream:
+        row = json.loads(stream.readline())
+    assert row["selector"] is None and row["selector_level"] == expected
 
 
 def test_record_appends_jsonl_line(tmp_path):

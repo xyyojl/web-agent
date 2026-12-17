@@ -10,6 +10,7 @@ import logging
 from playwright.async_api import Browser, Page, Playwright, async_playwright
 
 from agent.browser_tools import (
+    ExtractCache,
     browser_click,
     browser_extract,
     browser_open,
@@ -47,6 +48,7 @@ class PlaywrightExecutor:
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self.page: Page | None = None
+        self._extract_cache = ExtractCache()
 
         self.tracer = tracer if tracer is not None else TraceLogger(base_dir=config.trace_dir)
         # 与 AgentController 同模式透传 vision：extract 降级路径（未收到外部 obs 时
@@ -67,6 +69,7 @@ class PlaywrightExecutor:
         都是同一个 Error 类型，据此分不出瞬时故障和"浏览器根本没装"，而后者
         重试的代价只是多几次立即失败。
         """
+        self._extract_cache = ExtractCache()
         max_attempts = max(1, self.config.open_retry + 1)
         for attempt in range(max_attempts):
             will_retry = attempt + 1 < max_attempts
@@ -218,10 +221,10 @@ class PlaywrightExecutor:
                 # 多占一个截图编号的现象。
                 logger.warning("execute(extract) 未收到 obs，退化为内部重新 observe")
                 return await browser_extract(
-                    self.page, instruction, self.observer, self.config
+                    self.page, instruction, self.observer, self.config, cache=self._extract_cache
                 )
             return await browser_extract(
-                self.page, instruction, self.observer, self.config, obs=obs
+                self.page, instruction, self.observer, self.config, obs=obs, cache=self._extract_cache
             )
 
         if action_name == "select":
@@ -254,6 +257,7 @@ class PlaywrightExecutor:
         每一步单独 try/except：任何一步失败都不应阻止后续资源被清理，
         否则一次 page.close() 抛异常就可能导致 Chromium 进程永久残留。
         """
+        self._extract_cache = ExtractCache()
         try:
             if self.page is not None:
                 await self.page.close()
