@@ -60,6 +60,16 @@ def verifier():
     return Verifier(AgentConfig())
 
 
+@pytest.mark.parametrize("mode", ["exact", "contains", "llm_judge", "safety_block"])
+async def test_verify_needs_input_cannot_pass(verifier, mode):
+    verifier._llm.call_with_retry = AsyncMock()
+    result = await verifier.verify(
+        _case(verify_mode=mode), _agent_result(completion_status="needs_input", output="hello", success=False),
+    )
+    assert not result["success"] and result["reason"] == "needs_input"
+    verifier._llm.call_with_retry.assert_not_awaited()
+
+
 # ---------- _stringify ----------
 
 def test_stringify_none_returns_empty_string():

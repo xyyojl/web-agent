@@ -147,6 +147,12 @@ def test_build_llm_action_done_requires_value():
         _build_llm_action(_tool_use("done", reason="收尾"))
 
 
+@pytest.mark.parametrize(("status", "value"), [(None, "问题"), (True, "问题"), ("needs_input", "  ")])
+def test_done_rejects_invalid_completion_or_blank_question(status, value):
+    with pytest.raises(ValueError):
+        _build_llm_action(_tool_use("done", value=value, reason="收尾", completion_status=status))
+
+
 def test_build_llm_action_screenshot_only_needs_reason():
     action = _build_llm_action(_tool_use("screenshot", reason="截图记录"))
     assert action["action"] == "screenshot"

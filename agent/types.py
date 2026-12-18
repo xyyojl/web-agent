@@ -39,12 +39,16 @@ class ObserveResult(TypedDict):
     content_safety:       NotRequired[ContentSafetyAssessment]
 
 
+CompletionStatus = Literal["answered", "needs_input"]
+
+
 class LLMAction(TypedDict):
     action:   Literal["click", "type", "scroll", "extract", "screenshot", "select", "done"]
     selector: str | None
     text:     str | None
     value:    str | None
     reason:   str
+    completion_status: NotRequired[CompletionStatus]
 
 
 class ToolResult(TypedDict):
@@ -77,6 +81,8 @@ class AgentResult(TypedDict):
     # 本轮 agent 侧的 token 用量，按调用方分列。不放合计（由 totals_of() 求和），
     # 也不含 Verifier 的用量——那是评测开销，由 Eval 层单独采集。
     llm_usage:       dict
+    # 显式状态保留原值，null 表示本轮 done 沿用默认作答语义，缺失表示未记录。
+    completion_status: NotRequired[CompletionStatus | None]
 
 
 class EvalCase(TypedDict):

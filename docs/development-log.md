@@ -12,7 +12,7 @@
 | 1 请求计量 | 0 | 已验收 | 尝试记录、缺失语义、尾差 |
 | 2 Judge 与归档 | 1 | 已验收 | 判题状态、双 runner 汇总、干净测量对照提交 |
 | 3 修正重复抽取 | 0、2 | 已验收 | 可继续执行的缓存命中、双目标回归 |
-| 4 区分作答与求助 | 2、3 | 待办 | split/merged、CLI 和评测的终态契约 |
+| 4 区分作答与求助 | 2、3 | 已验收 | split/merged、CLI 和评测的终态契约 |
 | 5 离线联调 | 1–4 | 待办 | 兼容性、真实浏览器和计量验收记录 |
 | 6 两组小实验 | 5 | 待办 | 两份独立对照及决策记录 |
 | 7.1 实现恢复能力并离线验收 | 5，决定开展正式消融或需要逐题恢复 | 条件待办 | 清单、保存、恢复和去重的离线对照 |
@@ -80,6 +80,12 @@
 - **验证**：两种模式各用模拟工具调用检查显式求助、无状态的旧式 done、合法普通答案中含问号、非法状态。穿过 CLI、普通评测和消融至少各一次。确保 L11 预期安全阻断仍可判过，求助无法被 contains 或 Judge 偶然判过。旧日志不按关键词追溯重分类。
 - **通过条件**：显式求助穿过控制器所有 done 值改写分支仍保留状态与问题文本；CLI 显示“需要用户输入”、退出码为 1，runner 计业务未完成。普通作答退出码为 0，严格答案原样返回，prompt 和工具 schema 的差异已登记。模型沿用旧式 done 时按兼容规则计作已作答，另记显式状态覆盖情况。
 
+### 步骤 4 评审汇总
+
+- **首轮 2 项 P2、1 项 P3 已修正。** 默认 Rich CLI 按字面显示问题及其中的方括号标签。两个 runner 仅在本轮匹配的终态 trace 允许落盘时归档问题。归档保留状态枚举，重读后维持失败归因。本轮未显式传状态的已作答记录写入 `completion_status: null`，历史归档未记录的状态保持缺失，以便区分覆盖情况。[CLI 与双入口回归](../tests/test_chatgpt_provider.py) · [归档回归](../tests/test_eval_core.py)
+- **收尾复核 2 项 P2 已修正。** split 和 merged 共用求助优先规则。需要用户指定下拉选项时明确求助，只有已知目标选项才执行下拉切换。两个 runner 在匹配的终态 trace 允许保存问题时，先脱敏再转义边界标签，CLI 保留问题原文。模拟传输覆盖普通评测及消融的归档，预期答案出现在问题中仍计为未完成且 Judge 零调用。[提示词回归](../tests/test_decider.py) · [双入口归档](../tests/test_chatgpt_provider.py)
+- **离线验收。** 两次 `codex review --uncommitted` 均产出结论，收尾修正通过定向回归。提交前禁用 `.env` 并清除模型和凭据环境变量，Python 3.15.3 执行 `.venv/bin/python -m pytest tests/ -q -p no:cacheprovider --tb=short`，975 项通过、2 项跳过，含 33 项本地 Chromium 集成。Python 3.11.18 对同一测试集执行 `-m 'not integration'`，944 项通过，含上述两项。真实模型是否选择求助留待计划内实验。
+
 ## 5 · 离线联调与回归
 
 - **执行**：分两层联调。使用本地 Chromium 和模拟决策验证同页双字段、显式求助及安全停止，保留[浏览器集成测试的 LLM 守卫](../tests/integration/conftest.py)。另按[现有传输层测试](../tests/test_chatgpt_provider.py)的做法注入模拟响应，经过真正的重试与计量逻辑，验证 L05 Judge、两种 runner 的归档和重试耗尽。两层都检查 trace/report；直接 mock 掉 `call_with_retry` 的用例不能用作计量验收。环境准备见[使用说明](usage.md)及[CI](../.github/workflows/test.yml)。
@@ -138,6 +144,7 @@
 | 2026-12-16 | 步骤 1 后依赖维护已验收 | 起点 `a6a82e6`。安全依赖 `cffb3e1`，Anthropic SDK `e6f1290`，兼容依赖 `9a3a6a8`，Playwright `b4cbcc3` | `uv lock --upgrade`、`uv sync --locked`、`uv lock --check`、`uv pip check`。在 macOS 26.6 arm64 上用真实 Chromium 和本地夹具运行 `python -m pytest tests/ -q -p no:cacheprovider --maxfail=1`，另用 Python 3.11.18 分别执行 `tests/ -m 'not integration'` 和 `tests/integration/ -m integration`。测试禁用 `.env`，模型响应使用模拟或录制数据。`uv audit --frozen` 分别审计 Python 3.15.3 和 Linux/Python 3.11.18 的依赖解析。 | Python 3.15.3 共 **816 项通过**，其中 33 项真实浏览器集成测试。Python 3.11.18 **783 项非浏览器、33 项浏览器集成测试通过**。两个 OSV 审计各检查 46 个包，均未报告已知漏洞或异常项目状态。历史评测归档未变化。本轮未运行真实评测或消融。 | [锁文件](../uv.lock) · [CI 矩阵](../.github/workflows/test.yml) · [SDK 计量](../tests/test_llm_usage.py) · [OAuth 回归](../tests/test_chatgpt_provider.py) · [评测环境记录](../eval/runbook.md#一跑批前) | 用升级后的共同环境推进步骤 2，验收后再固定测量对照 SHA。 |
 | 2026-12-16 至 2026-12-17 | 2 已验收 | 起点 `61ee0d6`。本条验收记录首次纳入的步骤 2 独立提交为实验 A 的测量对照。 | 接入判题状态、评分排除、v5 逐轮计量与跨片停机计数。执行 `codex review --uncommitted`、专项及全量离线回归、`ce1dafa` 固定回放和历史归档复算。 | 两个入口的评分、失败用量、额度中止和跨片停机均通过离线验收，收尾复核的两项计量问题已修正。 | [步骤 2 评审汇总](#步骤-2-评审汇总) · [运行及归档口径](../eval/runbook.md#判题用量与分片) | 步骤 3 修正同页抽取缓存。 |
 | 2026-12-17 | 3 已验收 | 起点 `97c0d1d`。 | 实现同页抽取缓存并执行两次独立 Review。缓存命中保留 extract 动作和工具结果。修正提交前回归发现的缺失正文哈希兼容问题。 | A→B、A→A、A→A→B 的模拟模型调用分别为 2、1、2 次。连续重复 6 次按原上限中止，模型调用 1 次。首轮和收尾复核发现均已修正，提交前离线回归通过。 | [步骤 3 评审汇总](#步骤-3-评审汇总) · [固定回放](../tests/baseline/test_step0.py) | 步骤 4 结构化表达已作答和需要用户输入。 |
+| 2026-12-18 | 4 已验收 | 起点 `74904f5`，步骤 3 已验收。 | 增加 split/merged 共用的 `completion_status`，接通 CLI、trace、report 和两个 runner。执行两次独立 Review，完成收尾修正与提交前离线回归。 | 模拟求助保留问题并以退出码 1 结束，评测记业务未完成且 Judge 零调用。普通作答退出码为 0，旧式 done 保持兼容。首轮及收尾复核发现均已修正，提交前离线回归通过。 | [步骤 4 评审汇总](#步骤-4-评审汇总) · [模拟传输与双入口归档](../tests/test_chatgpt_provider.py) | 步骤 5 离线联调与回归。 |
 
 依赖维护把 Anthropic 升至 2.21.0 并迁移至 HTTPX2 2.18.1。ChatGPT 路径使用 HTTPX 0.29.0。离线回放覆盖 Claude 工具请求、原生用量、429、重定向、解码失败，以及 ChatGPT SSE 超时、中断和凭据刷新期间的文件锁。修正了 SDK v2 下 Judge 的消息构造和跨 Python 版本的安全审计指纹。默认评测环境锁定 Python 3.15.3、Playwright 1.66.0、Chromium 160.0.8195.19（构建 1259）。GitHub Actions 在推送或 PR 后验证 Linux 工作流。
 

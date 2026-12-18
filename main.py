@@ -18,6 +18,7 @@ load_dotenv()
 from agent import AgentConfig, AgentController, LLMError, SafetyError
 from rich.console import Console
 from rich.panel import Panel
+from rich.text import Text
 
 try:
     _console: "Console | None" = Console()
@@ -99,7 +100,10 @@ async def run_task(task: str, url: str, config: AgentConfig, task_id: str | None
         _print(f"[LLM 调用失败] {exc}", style="bold red")
         return 1
 
-    status = "✅ 成功" if result["success"] else "❌ 失败"
+    if result.get("completion_status") == "needs_input":
+        status = "需要用户输入"
+    else:
+        status = "已作答" if result["success"] else "❌ 失败"
     style = "bold green" if result["success"] else "bold red"
     body = (
         f"任务 ID: {result['task_id'] or '-'}\n"
@@ -113,7 +117,7 @@ async def run_task(task: str, url: str, config: AgentConfig, task_id: str | None
         f"最后截图: {result['last_screenshot'] or '-'}"
     )
     if _console is not None:
-        _console.print(Panel(body, title="WebAgent 运行结果", style=style))
+        _console.print(Panel(Text(body), title="WebAgent 运行结果", style=style))
     else:
         _print(body)
 

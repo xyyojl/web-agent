@@ -29,7 +29,7 @@ from agent.observer import BrowserStateObserver, inspect_untrusted_content
 from agent.planner import WebPlanner
 from agent.prompts import format_untrusted_page_content, neutralize_boundary_tags
 from agent.tracer import TraceLogger
-from agent.types import AgentResult, ConfirmedStepFact, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
+from agent.types import AgentResult, CompletionStatus, ConfirmedStepFact, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -603,16 +603,15 @@ class AgentController:
 
                 if action["action"] == "extract" and result["success"]:
                     last_extract = result.get("output")
-                if action["action"] == "done" and result["success"]:
+                completion_status = action.get("completion_status")
+                needs_input = completion_status == "needs_input"
+                if action["action"] == "done" and result["success"] and not needs_input:
                     done_value = action["value"]
                     assert done_value is not None
                     completed_value = _complete_done_value(task, done_value, confirmed_facts)
                     completed_value = _normalize_strict_done_value(task, completed_value, last_extract)
                     if completed_value != done_value:
-                        action = LLMAction(
-                            action="done", selector=action["selector"], text=action["text"],
-                            value=completed_value, reason=action["reason"],
-                        )
+                        action = {**action, "value": completed_value}
                         result = ToolResult(
                             success=True, page_changed=result["page_changed"],
                             output=completed_value, error_msg=result["error_msg"],
@@ -672,10 +671,11 @@ class AgentController:
                     assert done_value is not None  # 'done' 分支的 value 由 SEL-001 保证必填，帮助类型收窄
                     return self._finalize(
                         task=task,
-                        success=True,
-                        output=_strip_structural_prefix(done_value),
+                        success=not needs_input,
+                        output=done_value if needs_input else _strip_structural_prefix(done_value),
                         steps=step + 1,
-                        fail_reason=None,
+                        fail_reason="needs_input" if needs_input else None,
+                        completion_status=completion_status,
                     )
 
                 # 连续失败计数：任意一步成功即清零，只统计"连续"失败，
@@ -736,13 +736,10 @@ class AgentController:
 
         # 对“返回提示文字”的窄语义，Observer 已提供唯一的 [提示] 结构标注。
         # 这里采用该确定性页面证据，避免模型把页面 title 当作提示文本。
-        if action["action"] == "done":
+        if action["action"] == "done" and action.get("completion_status") != "needs_input":
             prompt_output = _unique_prompt_output(task, obs)
             if prompt_output is not None:
-                action = LLMAction(
-                    action="done", selector=None, text=None, value=prompt_output,
-                    reason=action["reason"],
-                )
+                action = {**action, "selector": None, "text": None, "value": prompt_output}
 
         # 确定性拦截：click 目标元素若在 observe() 结果里被标注为
         # role=select（原生 <select> 下拉框），直接判定这一步失败，不真的执行点击。
@@ -952,6 +949,7 @@ class AgentController:
         output: str | dict | None,
         steps: int,
         fail_reason: str | None,
+        completion_status: CompletionStatus | None = None,
     ) -> AgentResult:
         """构造 AgentResult 并落盘 report.json，避免在 run() 里重复这几行样板代码。
 
@@ -973,6 +971,8 @@ class AgentController:
             last_screenshot=self.tracer.last_screenshot_path,
             llm_usage=self._llm_usage.snapshot(),
         )
+        if success or completion_status is not None:
+            result["completion_status"] = completion_status
         report_result = AgentResult(**result)
         if self._report_content_safety is not None:
             # suspected extract 数据仍可作为内存中的业务结果返回，但 report 是

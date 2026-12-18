@@ -120,6 +120,6 @@ async def test_legacy_help_cli(tmp_path, monkeypatch, capsys):
     assert requested == [("done", help_text)]
     assert [row["action"] for row in trace(controller)] == ["done"]
     assert code == 0
-    assert "状态: ✅ 成功" in stdout
+    assert "状态: 已作答" in stdout
     assert f"输出: {help_text}" in stdout
     extractor.assert_not_awaited()

@@ -138,7 +138,15 @@ def _build_llm_action(tool_use: ToolUseBlock) -> LLMAction:
         value = done_value
     # screenshot：除 reason 外无其他必填字段，selector/text/value 保持 None
 
-    return LLMAction(action=action, selector=selector, text=text, value=value, reason=reason)
+    parsed = LLMAction(action=action, selector=selector, text=text, value=value, reason=reason)
+    if action == "done" and "completion_status" in raw_input:
+        status = raw_input["completion_status"]
+        if status not in ("answered", "needs_input"):
+            raise ValueError("[done] completion_status 必须为 answered 或 needs_input")
+        if status == "needs_input" and (value is None or not value.strip()):
+            raise ValueError("[done] needs_input 必须提供非空问题")
+        parsed["completion_status"] = status
+    return parsed
 
 
 class ActionSelector:

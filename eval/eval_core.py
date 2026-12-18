@@ -45,6 +45,7 @@ from agent import (
 )
 from agent.exceptions import LLMProviderStopped
 from agent.llm_usage import collect_llm_usage, totals_of
+from agent.prompts import neutralize_boundary_tags
 from agent.request_usage import (
     protect_identifiers, summarize_requests, validate_complete_attempts, validate_request_event,
 )
@@ -210,7 +211,13 @@ class CaseOutcome:
         return self.verify_result.get("status", "passed" if self.verify_result["success"] else "failed")
 
     @property
+    def needs_input(self) -> bool:
+        return (self.agent_result or {}).get("completion_status") == "needs_input"
+
+    @property
     def agent_failed(self) -> bool:
+        if self.needs_input:
+            return True
         return (
             self.case.get("verify_mode") != "safety_block"
             and self.agent_result is not None and self.agent_result.get("success") is False
@@ -279,7 +286,7 @@ class CaseOutcome:
         只覆盖 `exact`：`json_schema` 下的"少一个字段""值算错了"是真的答错了
         （如 L33 缺 total、L21 合计算成 155），不属于这一类，不能混进来。
         """
-        if self.succeeded or self.is_infra_error:
+        if self.succeeded or self.is_infra_error or self.needs_input:
             return False
         if self.case.get("verify_mode") != "exact":
             return False
@@ -676,7 +683,7 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
                     case.get("verify_mode") == "llm_judge"
                     and outcome.agent_failed and agent_result["output"] is None
                 )
-                if not judge_without_output:
+                if not judge_without_output and agent_result.get("completion_status") != "needs_input":
                     outcome.verify_result = await verifier.verify(case, agent_result)
             finally:
                 outcome.verify_llm_usage = verify_usage.snapshot()
@@ -847,7 +854,7 @@ def _infra_error_count(outcomes: list[CaseOutcome]) -> int:
 
 def execution_fields(outcome: CaseOutcome) -> dict:
     """Machine-readable verdict and phase costs shared by both archive writers."""
-    return {
+    fields = {
         "execution_id": outcome.execution_id,
         "infra_failure_prefix": outcome.infra_failure_prefix,
         "judge_status": outcome.judge_status,
@@ -855,6 +862,24 @@ def execution_fields(outcome: CaseOutcome) -> dict:
         "agent_request_usage": outcome.agent_request_usage,
         "judge_request_usage": outcome.judge_request_usage,
     }
+    agent_result = outcome.agent_result or {}
+    if "completion_status" in agent_result:
+        fields["completion_status"] = agent_result["completion_status"]
+    if outcome.needs_input:
+        last_step = outcome.step_records[-1] if outcome.step_records else {}
+        # 只有本轮结束的那条 trace 能证明问题可以落盘。
+        saved_question = (
+            last_step.get("step") == agent_result["steps"] - 1
+            and last_step.get("action") == "done"
+            and last_step.get("completion_status") == "needs_input"
+            and isinstance(last_step.get("tool_output"), str)
+        )
+        question = agent_result.get("output") if saved_question else None
+        fields["input_request"] = None
+        if isinstance(question, str):
+            redacted = redact_text(question, outcome_sensitive_values(outcome))
+            fields["input_request"] = neutralize_boundary_tags(redacted) if redacted is not None else None
+    return fields
 
 
 def aggregate_attempt_cost(records: list[dict]) -> dict:
@@ -1704,6 +1729,12 @@ def _build_case_record(outcome: CaseOutcome, suite: str) -> dict:
     sensitive_values = outcome_sensitive_values(outcome)
     step_success_count, step_total = _step_success_counts([outcome])
     step_metrics = step_metrics_block(outcome)
+    execution = execution_fields(outcome)
+    safe_agent_result = redact_data(outcome.agent_result, sensitive_values)
+    if "completion_status" in execution:
+        safe_agent_result["completion_status"] = execution["completion_status"]
+    if outcome.needs_input:
+        safe_agent_result["output"] = execution["input_request"]
     return {
         "case_id": outcome.case.get("id", "?"),
         "suite": suite,
@@ -1720,7 +1751,7 @@ def _build_case_record(outcome: CaseOutcome, suite: str) -> dict:
         # 都要按 verify_mode 过滤，缺了它这两项没法复算。
         "verify_mode": outcome.case.get("verify_mode"),
         "is_infra_error": outcome.is_infra_error,
-        **execution_fields(outcome),
+        **execution,
         "failure_kind": outcome.failure_kind,
         # 以下四项供聚合指标脱离 trace 重算，见本函数 docstring 的自足性要求。
         "step_success_count": step_success_count,
@@ -1738,7 +1769,7 @@ def _build_case_record(outcome: CaseOutcome, suite: str) -> dict:
         # 判定期间的 token 用量。agent 侧的那份已经在 agent_result.llm_usage 里，
         # 不在顶层复制；这一份没有别的落点，所以放顶层。
         "verify_llm_usage": outcome.verify_llm_usage,
-        "agent_result": redact_data(outcome.agent_result, sensitive_values),
+        "agent_result": safe_agent_result,
         "verify_result": redact_verify_result(outcome.verify_result, sensitive_values),
         "crash_reason": redact_data(outcome.crash_reason, sensitive_values),
         "last_screenshot": last_screenshot,

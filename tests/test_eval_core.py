@@ -92,6 +92,43 @@ def _agent_result(**overrides) -> AgentResult:
     return base
 
 
+@pytest.mark.parametrize("terminal_step", [
+    None,
+    {"step": 1, "action": "done", "completion_status": "needs_input", "tool_output": None},
+    {"step": 0, "action": "done", "completion_status": "needs_input", "tool_output": "earlier row"},
+])
+def test_needs_input_archive_requires_terminal_persistence_evidence(terminal_step):
+    question = "请补充 hello？"
+    outcome = CaseOutcome(
+        case=_case(),
+        agent_result=_agent_result(success=False, steps=2, output=question, fail_reason="needs_input",
+                                   completion_status="needs_input"),
+        step_records=[{"step": 0, "action": "extract", "success": True, "tool_output": "可持久化的其他数据"}],
+    )
+    if terminal_step is not None:
+        outcome.step_records.append({**terminal_step, "success": True})
+    record = _build_case_record(outcome, "local")
+    ablation_record = run_ablation._single_run_record(outcome, 0)
+    assert record["input_request"] is None and record["agent_result"]["output"] is None
+    assert ablation_record["input_request"] is None
+
+
+def test_needs_input_status_survives_archive_redaction_and_reload():
+    outcome = CaseOutcome(
+        case=_case(),
+        agent_result=_agent_result(success=False, steps=1, output="hello，但请补充 input？", fail_reason="needs_input",
+                                   completion_status="needs_input"),
+        sensitive_values={"input"},
+        step_records=[{"step": 0, "action": "done", "completion_status": "needs_input", "success": True,
+                       "tool_output": "hello，但请补充 [REDACTED:browser_type_input]？"}],
+    )
+    record = _build_case_record(outcome, "local")
+    assert record["completion_status"] == record["agent_result"]["completion_status"] == "needs_input"
+    assert record["input_request"] == "hello，但请补充 [REDACTED:browser_type_input]？"
+    restored = outcome_from_record(record, outcome.case, 0)
+    assert restored.needs_input and not restored.is_output_constraint_violation
+
+
 def _outcome(*, case=None, agent_result=None, verify_success=True, steps_records=None,
              crash=None, run_index=0, verify_llm_usage=None):
     outcome = CaseOutcome(case=case or _case(), run_index=run_index)

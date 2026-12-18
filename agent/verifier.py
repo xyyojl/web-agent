@@ -238,6 +238,8 @@ class Verifier:
 
     async def verify(self, case: EvalCase, result: AgentResult) -> VerifyResult:
         """按 case['verify_mode'] 分发到对应的校验方法。"""
+        if result.get("completion_status") == "needs_input":
+            return VerifyResult(case_id=case["id"], success=False, reason="needs_input", confidence=1.0)
         mode = case["verify_mode"]
         if mode == "exact":
             vr = self._verify_exact(case, result)

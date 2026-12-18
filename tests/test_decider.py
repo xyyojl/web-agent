@@ -113,6 +113,14 @@ def test_merged_system_embeds_both_original_prompts_verbatim():
     assert 0 < MERGED_SYSTEM_EXTRA_CHARS < 1000
 
 
+@pytest.mark.parametrize("system", [SELECTOR_SYSTEM, MERGED_PLAN_SELECT_SYSTEM], ids=["split", "merged"])
+def test_clarification_takes_precedence_over_native_dropdown_choice(system):
+    assert "求助优先于页面动作" in system
+    assert "不得猜测选项" in system
+    assert "只有 plan 明确要求切换到已知选项" in system
+    assert "只要目标元素在交互元素列表中" not in system
+
+
 # ---------- 合并版：user 消息不引入新文案 ----------
 
 async def test_merged_user_message_introduces_no_new_prose(mock_client):

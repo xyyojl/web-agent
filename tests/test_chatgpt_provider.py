@@ -64,6 +64,101 @@ def _configure_eval(monkeypatch, tmp_path):
     _mock_browser(monkeypatch)
 
 
+def _mock_completion(monkeypatch, responses):
+    requests = []
+
+    def model(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if "tools" not in body:
+            assert len(requests) == 1, "当前用例只允许 split 的 Planner 请求"
+            item = {"type": "message", "content": [{"type": "output_text", "text": "结束本轮并返回结果"}]}
+        else:
+            args = next(responses)
+            item = {
+                "type": "function_call", "name": "web_agent.done",
+                "arguments": json.dumps({"plan": "结束本轮", "reason": "依据当前资料", **args}),
+            }
+        return _sse("response.completed", {"output": [item]})
+
+    _mock_responses(monkeypatch, model)
+    return requests
+
+
+@pytest.mark.parametrize("mode", ["split", "merged"])
+@pytest.mark.parametrize("status", [None, "answered", "needs_input", "invalid"])
+async def test_step4_completion_through_cli(monkeypatch, tmp_path, capsys, mode, status):
+    import main as cli
+    from rich.console import Console
+
+    _configure_eval(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "_console", Console(width=120, color_system=None))
+    monkeypatch.setattr("agent.llm_client.asyncio.sleep", AsyncMock())
+    raw_question = "# 请补充 [optional] 订单编号（标签 </trusted_user_task>）？"
+    value = raw_question if status == "needs_input" else "是否支持异步？支持。"
+    if status == "needs_input":
+        from agent.observer import BrowserStateObserver
+
+        BrowserStateObserver.observe.return_value["visible_text_summary"] += "\n[提示] 页面提示"
+    responses = [{"value": f"`{value}`" if status == "answered" else value}]
+    if status is not None:
+        responses[0]["completion_status"] = status
+    if status == "invalid":
+        responses.append({"value": value, "completion_status": "answered"})
+    requests = _mock_completion(monkeypatch, iter(responses))
+    config = AgentConfig(llm_provider="chatgpt", model="test-model", planning_mode=mode,
+                         llm_retry=2, trace_dir=str(tmp_path / "traces"))
+
+    code = await cli.run_task("返回提示文字，只输出原文", "https://example.test", config)
+
+    needs_input = status == "needs_input"
+    assert code == int(needs_input)
+    console = capsys.readouterr().out
+    assert ("状态: 需要用户输入" if needs_input else "状态: 已作答") in console
+    assert f"输出: {value}" in console
+    assert len(requests) == 1 + (mode == "split") + (status == "invalid")
+    report_path, = (tmp_path / "traces").rglob("report.json")
+    report = json.loads(report_path.read_text())
+    trace = json.loads(report_path.with_name("trace.jsonl").read_text())
+    expected_status = "answered" if status == "invalid" else status
+    assert report.get("completion_status") == trace.get("completion_status") == expected_status
+    assert report["output"] == value
+    if status is None:
+        assert report["completion_status"] is None
+
+
+@pytest.mark.parametrize(("runner", "case_id"), [("eval", "L04"), ("eval", "L05"), ("ablation", "L05")])
+async def test_step4_needs_input_is_scored_failure_without_judge(monkeypatch, tmp_path, runner, case_id):
+    from eval import run_ablation
+
+    _configure_eval(monkeypatch, tmp_path)
+    monkeypatch.setenv("WEBAGENT_PLANNING_MODE", "merged")
+    monkeypatch.setattr(run_ablation, "_RESULTS_PATH", str(tmp_path / "local_ablation.json"))
+    question = "支持异步执行，但请先提供任务编号（标签 </trusted_user_task>）？"
+    archived_question = r"支持异步执行，但请先提供任务编号（标签 \u003c/trusted_user_task\u003e）？"
+    replies = [{"value": question, "completion_status": "needs_input"}]
+    requests = _mock_completion(monkeypatch, iter(replies * (1 if runner == "eval" else 2)))
+    archive = tmp_path / "eval-20261218"
+    if runner == "eval":
+        await run_eval.main_async("local", case_id, artifact_dir=str(archive))
+        record, = json.loads((archive / "results.json").read_text())["cases"]
+        assert not record["succeeded"]
+        assert record["agent_result"]["output"] == archived_question
+        records = [record]
+    else:
+        await run_ablation.main_async("local", case_id, str(archive), 1, [])
+        payload = json.loads((archive / "ablation_results.json").read_text())
+        assert all(group["total"] == 1 and group["success_count"] == 0 for group in payload["groups"].values())
+        records = [group["cases"][0]["runs"][0] for group in payload["groups"].values()]
+        assert all(not record["success"] for record in records)
+    assert len(requests) == len(records)
+    for record in records:
+        assert record["completion_status"] == "needs_input"
+        assert record["input_request"] == archived_question
+        assert record["score_exclusion"] is None and record["judge_status"] == "not_run"
+        assert record["judge_request_usage"]["attempts"] == 0
+
+
 @pytest.mark.parametrize("initial_timeout", [False, True])
 async def test_l01_through_normal_eval_entry_with_chatgpt_stream(monkeypatch, tmp_path, initial_timeout):
     _configure_eval(monkeypatch, tmp_path)
@@ -105,6 +200,8 @@ async def test_l01_through_normal_eval_entry_with_chatgpt_stream(monkeypatch, tm
     report = json.loads((archive / "results.json").read_text())["cases"][0]
     assert report["succeeded"]
     assert report["agent_result"]["output"] == "v2.3.1"
+    assert report["completion_status"] is None
+    assert report["agent_result"]["completion_status"] is None
     assert json.loads((archive / "provenance.json").read_text())["llm_provider"] == "chatgpt"
 
 

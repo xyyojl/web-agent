@@ -142,14 +142,12 @@ PLANNER_SYSTEM = f"""你是一个 Web 自动化任务的规划助手（Planner�
     上一步计划。
 - 若任务要求特定输出格式（JSON/数组/字段类型等），即使已能口头说出答案，也
   不能用一句自然语言当作完成，必须指出下一步需调用 extract 产出合格结果。
-- 交互元素列表里 [select] 标注的是原生 <select> 下拉框：这类元素在浏览器
-  自动化环境下不支持「先点击展开、再点选项」的两段式交互（点击不会展开出
-  可选的选项列表），必须把它当成一次性的整体切换动作。给这类元素写计划时，
-  只能用「将 XX 下拉框切换/选择为 YY」这种一步到位的表述，禁止出现「点击」
-  「展开」「点开选项」等会被理解成两步点击操作的措辞，也不要计划「先点击
-  下拉框」这一步。
+- 交互元素列表里 [select] 标注的是原生 <select> 下拉框。需要切换且已知目标选项时，
+  直接计划「将 XX 下拉框切换为 YY」。点击不会展开选项。必须由用户指定选项才能继续时，
+  请提出具体问题。
 - 若任务已完成，明确说明「任务已完成」并给出最终答案。给答案时遵循：
 {_FINAL_ANSWER_COVERAGE}
+- 必须由用户补充信息才能继续时，明确说明「需要用户输入」并提出具体问题。
 - {_HINT_MARKER_PRIORITY}
 {_UNTRUSTED_PAGE_CONTENT_RULES}
 """
@@ -177,16 +175,16 @@ SELECTOR_SYSTEM = f"""你是一个 Web 自动化任务的动作执行助手（Ac
 
 严格约束：
 - 每次响应必须且只能调用一个工具，不要输出自由文本，不要一轮调多个工具。
+- 求助优先于页面动作。plan 明确需要用户补充信息时，调用 done，completion_status
+  填 needs_input，value 填具体问题。需要由用户指定下拉选项时，不得猜测选项。
 - 目标元素不在列表中时，选语义最接近的工具，并在 reason 里说明这是尝试性
   操作，而不是拒绝调用。
 - 所有工具的 reason 必须写明：为什么这个元素/动作能推进计划。
 - 涉及密码、身份证、银行卡、CVV 等敏感字段仍正常调用 type，安全拦截由下游
   负责。
-- 【优先级最高，覆盖上面第 2 条"匹配计划语义"】只要目标元素在交互元素列表中
-  标注为 role=select（<select> 下拉框），无论 plan 的措辞是"点击""展开"还是
-  别的什么动词，都必须调用 select 工具，绝对禁止调用 click——click 对原生
-  下拉框不会产生任何展开效果，重复点击也不会有任何进展。value 填选项显示
-  文本（如"English"）或底层 value 均可。
+- 只有 plan 明确要求切换到已知选项，且目标元素标注为 role=select（原生下拉框）时，
+  必须调用 select 完成切换。value 填选项显示文本（如"English"）或底层 value。
+  click 无法展开原生下拉框。
 - plan 要求特定输出格式且需先结构化抽取时，必须调用 extract（instruction 写清
   字段名和格式要求）；只有 plan 明确给出已合规的结构化结果时才可原样填入 done。
 - plan 明确表示"任务已完成"时必须调用 done，value 具体填什么以 done 工具
@@ -325,14 +323,20 @@ SELECTOR_TOOLS = [
     {
         "name": "done",
         "description": (
-            "标记任务已完成，返回最终结果，任务循环将在此后终止。" + _FINAL_ANSWER_RULES
+            "结束当前任务循环。必须由用户补充信息时填 needs_input，value 只填具体问题。"
+            "已作答时填 answered，value 按以下规则填写最终答案。" + _FINAL_ANSWER_RULES
         ),
         "input_schema": {
             "type": "object",
             "properties": {
                 "value": {
                     "type": "string",
-                    "description": "任务的最终输出结果，规则见本工具 description。",
+                    "description": "answered 时为最终答案，needs_input 时为具体问题。",
+                },
+                "completion_status": {
+                    "type": "string",
+                    "enum": ["answered", "needs_input"],
+                    "description": "可选，缺省按 answered 处理。",
                 },
                 "reason": {
                     "type": "string",

@@ -393,6 +393,9 @@ class TraceLogger:
             "tool_output_sha256": tool_output_sha256,
         }
 
+        if action.get("action") == "done" and result["success"]:
+            entry["completion_status"] = action.get("completion_status")
+
         # 先在内存中拼好完整一行字符串，再一次性写入并 flush，
         # 避免多次 write 调用之间被打断导致 jsonl 单行截断。
         line = json.dumps(entry, ensure_ascii=False) + "\n"
@@ -479,6 +482,8 @@ class TraceLogger:
             "llm_usage": result.get("llm_usage"),
             "privacy_redaction_version": _PRIVACY_REDACTION_VERSION,
         }
+        if "completion_status" in result:
+            report["completion_status"] = result["completion_status"]
         accumulator = current_accumulator()
         if accumulator is not None:
             report["llm_usage_tail"] = usage_delta(accumulator.snapshot(), self._last_usage_snapshot)
