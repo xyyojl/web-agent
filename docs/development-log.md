@@ -13,7 +13,7 @@
 | 2 Judge 与归档 | 1 | 已验收 | 判题状态、双 runner 汇总、干净测量对照提交 |
 | 3 修正重复抽取 | 0、2 | 已验收 | 可继续执行的缓存命中、双目标回归 |
 | 4 区分作答与求助 | 2、3 | 已验收 | split/merged、CLI 和评测的终态契约 |
-| 5 离线联调 | 1–4 | 待办 | 兼容性、真实浏览器和计量验收记录 |
+| 5 离线联调 | 1–4 | 已验收 | 兼容性、真实浏览器和计量验收记录 |
 | 6 两组小实验 | 5 | 待办 | 两份独立对照及决策记录 |
 | 7.1 实现恢复能力并离线验收 | 5，决定开展正式消融或需要逐题恢复 | 条件待办 | 清单、保存、恢复和去重的离线对照 |
 | 7.2 正式实验 | 5 及对应扩量决策；正式消融另需 7.1 已验收 | 条件待办 | 全局逐轮成绩、尝试用量和完整或部分报告 |
@@ -92,6 +92,14 @@
 - **检查**：`uv run pytest tests/ -m "not integration" -q`；有 Chromium 时执行 `uv run pytest tests/integration/ -m integration -q`。对照真实失败样本的尾差；无需依赖本机忽略目录才能通过回归。做一次中断演练，确认已完成轮的本地文件与未生成最终归档的边界；既有旧汇总的时间戳不能当作本次证据。
 - **通过条件**：记录实际通过/失败/跳过数及环境原因，任一未解决的核心回归保留“受阻”。从产物重新相加能核对 Agent/Judge、步骤尾差与排除项；锁定修复后的干净 SHA，作为实验 A 变量臂和实验 B 共用代码。
 
+### 步骤 5 离线验收证据
+
+- **本地 Chromium。** 固定页面 A→A→B 执行三次抽取动作、两次模拟 extractor 调用，分别取得批次和货位。回放分别走已作答和显式求助，核对 trace 与 report 的终态和原文。L11 通过真实字段安全拦截及 Verifier，确认未写入字段，测试输入未进入 trace 或 report。保留集成测试的模型调用守卫。[Chromium 联调](../tests/integration/test_local_browser_flow.py)
+- **模拟传输与中断。** 两个 runner 跑通 L05 的 Judge 先遇 429 后成功，以及收到两个不可解析结果后耗尽重试。由逐轮请求日志复算并核对归档，Agent 已知输出 24 Token，Judge 已知输出 15 Token、1 次未知，仅无法判定的轮次排除出评分。模拟第二次 Agent 额度中止时，保留已完成轮的本地 report 和 Judge 请求日志，中止轮 13 个 Agent 输出 Token 全部位于请求尾段，两个 runner 均未写本批次最终归档或默认汇总。[双入口计量与中断回归](../tests/test_chatgpt_provider.py)
+- **历史失败对照。** 9 月 L18 第 2 轮因 `consecutive_fail` 结束。三个 trace 步骤相加的 Planner 输出 189 Token、Selector 输出 277 Token，与 report 一致，其他已记录计数字段的尾差也为 0。该旧归档缺少请求日志，逐次尝试及未知用量无法复算。[历史 trace](../eval/artifacts/eval-20260908/traces/L18/run-1/trace.jsonl) · [历史 report](../eval/artifacts/eval-20260908/traces/L18/run-1/report.json)
+- **评审与修正。** 执行独立 `codex review --uncommitted`，确认并修正 1 项 P2、2 项 P3。逐步将 trace 持久化边界与请求日志、report 对账，并断言普通评测实际得分为 1/1、消融中无法判定的臂分母为 0。受控复现分别破坏步骤边界、清空步骤用量或将无法判定轮加入分母，新增断言均能检出。测试显式以 UTF-8 读取中文夹具和产物。修正仅涉及测试，按流程用离线回归复核。[双入口回归](../tests/test_chatgpt_provider.py) · [Chromium 联调](../tests/integration/test_local_browser_flow.py)
+- **测试与冻结。** 提交前禁用 `.env` 并清除模型和凭据环境变量。Python 3.15.3 执行 `.venv/bin/python -m pytest tests/ -q -p no:cacheprovider --tb=short`，981 项通过（含 35 项本地 Chromium 集成），2 项深层 JSON 解码回归因解释器行为差异跳过。Python 3.11.18 执行同一测试集加 `-m 'not integration'`，948 项通过，包含上述两项。评审修正后，步骤 5 模拟传输 4 项和本地 Chromium 集成 35 项也在 `LC_ALL=C` 且禁用 Python UTF-8 模式时通过。浏览器验证使用 Playwright 1.66.0 和 Chromium 构建 1259。本步验收提交作为实验 A 变量臂和实验 B 的共用代码。
+
 ## 6 · 分别运行修复对照和 Planner 对照
 
 1. **准备。** 按[跑批手册](../eval/runbook.md)在同一份页面夹具上启动服务，核对两端夹具和锁文件。实验用干净 checkout，manifest、trace（用 `WEBAGENT_TRACE_DIR` 指向私有绝对路径）和分片归档暂存 checkout 之外；两个 runner 会覆盖各自 checkout 的默认摘要或结果。每片使用独立归档目录，保留被引用的轨迹。两端显式注入相同授权和配置，核对 `WEBAGENT_LLM_PROVIDER`、`WEBAGENT_MODEL`、`WEBAGENT_VISION=false`、超时与重试；记录有效值、日期、额度窗口及 prompt/schema 指纹。回放和配置文件均不保存凭据。
@@ -145,6 +153,7 @@
 | 2026-12-16 至 2026-12-17 | 2 已验收 | 起点 `61ee0d6`。本条验收记录首次纳入的步骤 2 独立提交为实验 A 的测量对照。 | 接入判题状态、评分排除、v5 逐轮计量与跨片停机计数。执行 `codex review --uncommitted`、专项及全量离线回归、`ce1dafa` 固定回放和历史归档复算。 | 两个入口的评分、失败用量、额度中止和跨片停机均通过离线验收，收尾复核的两项计量问题已修正。 | [步骤 2 评审汇总](#步骤-2-评审汇总) · [运行及归档口径](../eval/runbook.md#判题用量与分片) | 步骤 3 修正同页抽取缓存。 |
 | 2026-12-17 | 3 已验收 | 起点 `97c0d1d`。 | 实现同页抽取缓存并执行两次独立 Review。缓存命中保留 extract 动作和工具结果。修正提交前回归发现的缺失正文哈希兼容问题。 | A→B、A→A、A→A→B 的模拟模型调用分别为 2、1、2 次。连续重复 6 次按原上限中止，模型调用 1 次。首轮和收尾复核发现均已修正，提交前离线回归通过。 | [步骤 3 评审汇总](#步骤-3-评审汇总) · [固定回放](../tests/baseline/test_step0.py) | 步骤 4 结构化表达已作答和需要用户输入。 |
 | 2026-12-18 | 4 已验收 | 起点 `74904f5`，步骤 3 已验收。 | 增加 split/merged 共用的 `completion_status`，接通 CLI、trace、report 和两个 runner。执行两次独立 Review，完成收尾修正与提交前离线回归。 | 模拟求助保留问题并以退出码 1 结束，评测记业务未完成且 Judge 零调用。普通作答退出码为 0，旧式 done 保持兼容。首轮及收尾复核发现均已修正，提交前离线回归通过。 | [步骤 4 评审汇总](#步骤-4-评审汇总) · [模拟传输与双入口归档](../tests/test_chatgpt_provider.py) | 步骤 5 离线联调与回归。 |
+| 2026-12-18 | 5 已验收 | 起点 `cff0b89`。本条验收记录首次纳入的独立提交为实验 A 变量臂和实验 B 的共用代码。 | 增加真实 Chromium 固定回放与 L05 模拟传输验收，核对历史失败轮尾差及批次中止的本地落盘边界。执行独立 Review，修正验收断言和读取编码，提交前重跑离线回归。 | 两个 runner 的评分分母、请求日志和 trace/report 对账及中断边界通过。Python 3.15.3 全量 981 项通过、2 项跳过，Python 3.11.18 非浏览器 948 项通过。 | [步骤 5 离线验收证据](#步骤-5-离线验收证据) | 步骤 6 分别运行修复对照和 Planner 对照，待确认后开始真实模型实验。 |
 
 依赖维护把 Anthropic 升至 2.21.0 并迁移至 HTTPX2 2.18.1。ChatGPT 路径使用 HTTPX 0.29.0。离线回放覆盖 Claude 工具请求、原生用量、429、重定向、解码失败，以及 ChatGPT SSE 超时、中断和凭据刷新期间的文件锁。修正了 SDK v2 下 Judge 的消息构造和跨 Python 版本的安全审计指纹。默认评测环境锁定 Python 3.15.3、Playwright 1.66.0、Chromium 160.0.8195.19（构建 1259）。GitHub Actions 在推送或 PR 后验证 Linux 工作流。
 

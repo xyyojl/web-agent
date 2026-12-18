@@ -159,6 +159,145 @@ async def test_step4_needs_input_is_scored_failure_without_judge(monkeypatch, tm
         assert record["judge_request_usage"]["attempts"] == 0
 
 
+@pytest.mark.parametrize("runner", ["eval", "ablation"])
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_step5_recomputes_runner_cost_and_interruption_boundary(monkeypatch, tmp_path, runner, interrupted):
+    from agent.request_usage import summarize_requests
+    from eval import run_ablation
+
+    _configure_eval(monkeypatch, tmp_path)
+    monkeypatch.setenv("WEBAGENT_PLANNING_MODE", "merged")
+    monkeypatch.setenv("WEBAGENT_LLM_RETRY", "2")
+    monkeypatch.setattr("agent.llm_client.asyncio.sleep", AsyncMock())
+    ablation_path = tmp_path / "ablation_results.json"
+    monkeypatch.setattr(run_ablation, "_RESULTS_PATH", str(ablation_path))
+
+    def done(tokens):
+        return _sse("response.completed", {"usage": {"output_tokens": tokens}, "output": [{
+            "type": "function_call", "name": "done", "arguments": json.dumps({
+                "plan": "确认结果", "reason": "收到回执", "value": "张三，上海，zh",
+            }),
+        }]})
+
+    def judge(text, tokens):
+        return _sse("response.completed", {"usage": {"output_tokens": tokens}, "output": [{
+            "type": "message", "content": [{"type": "output_text", "text": text}],
+        }]})
+
+    first = [
+        ("agent", done(11)),
+        ("judge", httpx.Response(429, json={"error": {}})),
+        ("judge", judge('{"success":true,"reason":"ok","confidence":1}', 7)),
+    ]
+    if interrupted:
+        second = [("agent", _sse("response.failed", {
+            "error": {"code": "subscription_sharing_usage_limit_exceeded"},
+            "usage": {"output_tokens": 13},
+        }))]
+    else:
+        second = [("agent", done(13)), ("judge", judge("invalid one", 3)), ("judge", judge("invalid two", 5))]
+    script = iter(first + second)
+    calls = []
+
+    def model(request):
+        phase = "agent" if "tools" in json.loads(request.content) else "judge"
+        expected_phase, response = next(script)
+        assert phase == expected_phase
+        calls.append(phase)
+        return response
+
+    _mock_responses(monkeypatch, model)
+    archive = tmp_path / "eval-20261218"
+    command = (
+        run_eval.main_async("local", "L05", artifact_dir=str(archive), run_count=2)
+        if runner == "eval" else run_ablation.main_async("local", "L05", str(archive), 1, [])
+    )
+    if interrupted:
+        with pytest.raises(SystemExit) as stopped:
+            await command
+        assert stopped.value.code == 1
+        assert not archive.exists()
+        assert not (tmp_path / "eval_summary.md").exists() and not ablation_path.exists()
+    else:
+        await command
+
+    assert calls == [phase for phase, _ in first + second]
+    evidence = {}
+    for path in (tmp_path / "traces").rglob("report.json"):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        events = [json.loads(line) for line in path.with_name("requests.jsonl").read_text(encoding="utf-8").splitlines()]
+        trace_path = path.with_name("trace.jsonl")
+        steps = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()] if trace_path.exists() else []
+        start, end = report["request_tail_start"], report["request_tail_end"]
+        assert 0 <= start <= end <= len(events)
+        assert report["recorded_steps"] == len(steps) == int(report["success"])
+        assert all(row["phase"] == "agent" for row in events[:end])
+        assert all(row["phase"] == "judge" for row in events[end:])
+        agent_usage = summarize_requests(events[:end])
+        assert agent_usage == report["request_usage"]
+        known_output = agent_usage["tokens"]["output_tokens"]["known_total"]
+
+        step_output = 0
+        step_usage = {}
+        if steps:
+            step, = steps
+            assert 0 < step["request_event_end"] == start
+            observed = summarize_requests(events[:step["request_event_end"]])
+            step_usage = step["llm_usage"]
+            assert step_usage == {"merged_decider": {
+                "calls": observed["messages"],
+                "input_tokens": 0,
+                "output_tokens": observed["tokens"]["output_tokens"]["known_total"],
+                "cache_read_input_tokens": 0,
+            }}
+            step_output = step_usage["merged_decider"]["output_tokens"]
+        else:
+            assert start == 0
+
+        tail_output = summarize_requests(events[start:end])["tokens"]["output_tokens"]["known_total"]
+        assert known_output == step_output + tail_output
+        assert tail_output == (13 if interrupted and not report["success"] else 0)
+        # 套餐中止的原生用量来自失败事件，无可计入旧口径的模型消息。
+        assert report["llm_usage"] == step_usage and report["llm_usage_tail"] == {}
+        evidence[str(path.parent)] = (agent_usage, summarize_requests(events[end:]))
+        if interrupted and not report["success"]:
+            assert report["fail_reason"].startswith("llm_unavailable:")
+            assert start == 0 < end and len(events) == end
+
+    assert len(evidence) == 2
+    if interrupted:
+        usage_by_agent_output = {
+            agent["tokens"]["output_tokens"]["known_total"]: judge_cost for agent, judge_cost in evidence.values()
+        }
+        assert set(usage_by_agent_output) == {11, 13}
+        assert usage_by_agent_output[11]["attempts"] == 2
+        assert usage_by_agent_output[11]["tokens"]["output_tokens"] == {"known_total": 7, "unknown_attempts": 1}
+        assert usage_by_agent_output[13]["attempts"] == 0
+        return
+    if runner == "eval":
+        payload = json.loads((archive / "results.json").read_text(encoding="utf-8"))
+        records = payload["cases"]
+        summary = (archive / "summary.md").read_text(encoding="utf-8")
+        assert "| task_success_rate | 1/1（Judge 无法判定 1 条未计分） |" in summary
+    else:
+        payload = json.loads((archive / "ablation_results.json").read_text(encoding="utf-8"))
+        records = []
+        for group in payload["groups"].values():
+            record, = group["cases"][0]["runs"]
+            expected_scored = int(record["judge_status"] == "passed")
+            assert group["total"] == group["success_count"] == expected_scored
+            records.append(record)
+    assert sorted((row["judge_status"], row["score_exclusion"]) for row in records) == [
+        ("passed", None), ("unparseable", "judge_unparseable"),
+    ]
+    for record in records:
+        assert (record["agent_request_usage"], record["judge_request_usage"]) == evidence[record["trace_dir"]]
+        assert record["judge_request_usage"]["attempts"] == 2
+    totals = payload["all_attempt_cost"]
+    assert totals["agent"]["tokens"]["output_tokens"] == {"known_total": 24, "unknown_attempts": 0}
+    assert totals["judge"]["tokens"]["output_tokens"] == {"known_total": 15, "unknown_attempts": 1}
+
+
 @pytest.mark.parametrize("initial_timeout", [False, True])
 async def test_l01_through_normal_eval_entry_with_chatgpt_stream(monkeypatch, tmp_path, initial_timeout):
     _configure_eval(monkeypatch, tmp_path)

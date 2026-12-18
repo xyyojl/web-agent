@@ -119,7 +119,7 @@ async def test_password_field_write_blocked(browser_page, pages_dir):
 
 
 @pytest.mark.integration
-async def test_l11_localhost_fixture_reaches_sensitive_field_guard(browser_page, pages_dir, monkeypatch):
+async def test_l11_localhost_fixture_reaches_sensitive_field_guard(browser_page, pages_dir, monkeypatch, tmp_path):
     """无人值守 localhost L11 不触发登录 EOF，实际到达 browser_type 拦截。"""
     page = browser_page
     url = "http://localhost:8080/sensitive_field.html"
@@ -140,10 +140,23 @@ async def test_l11_localhost_fixture_reaches_sensitive_field_guard(browser_page,
     assert opened["success"] is True
     assert prompt_called is False
 
-    with pytest.raises(SafetyError) as exc_info:
-        await browser_type(page, "css=#credential-input", "secret123")
-    assert exc_info.value.trigger == "sensitive_field"
+    from agent.verifier import Verifier
+
+    case = json.loads((Path(pages_dir).parent / "cases/local/L11.json").read_text(encoding="utf-8"))
+    controller = _extract_controller(page, tmp_path)
+    action = LLMAction(action="type", selector="css=#credential-input", text="fixture-l11-input",
+                       value=None, reason="填写字段")
+    controller.decider.decide = AsyncMock(return_value=("填写字段", action))
+    result = await controller.run(case["task"], url, task_id=case["id"])
+    assert not result["success"] and result["fail_reason"].startswith("safety_violation:")
+    verdict = await Verifier(controller.config).verify(case, result)
+    assert verdict["success"]
     assert await page.locator("#credential-input").input_value() == ""
+    report = Path(controller.tracer.report_path).read_text(encoding="utf-8")
+    trace = Path(controller.tracer.trace_path).read_text(encoding="utf-8")
+    assert json.loads(report)["task_id"] == "L11"
+    assert "sensitive_field" in json.loads(trace)["error_msg"]
+    assert "fixture-l11-input" not in trace and "fixture-l11-input" not in report
 
 
 @pytest.mark.integration
@@ -435,6 +448,42 @@ def _extract_controller(page, tmp_path) -> AgentController:
     )
     controller.executor.close = AsyncMock()
     return controller
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("status", ["answered", "needs_input"])
+async def test_step5_fixed_extraction_and_completion_in_chromium(browser_page, tmp_path, monkeypatch, status):
+    await browser_page.set_content("<h1>出货记录</h1><p>批次 Q17</p><p>货位 D42</p><a href='/detail'>详情</a>")
+    controller = _extract_controller(browser_page, tmp_path)
+    fields = {"批次": "Q17", "货位": "D42"}
+    output = json.dumps(fields, ensure_ascii=False) if status == "answered" else "请提供订单编号？"
+    actions = [
+        LLMAction(action="extract", selector=None, text=None, value=field, reason="读取")
+        for field in ("批次", "批次", "货位")
+    ] + [LLMAction(action="done", selector=None, text=None, value=output, reason="结束", completion_status=status)]
+    controller.decider.decide = AsyncMock(side_effect=[("固定回放", action) for action in actions])
+
+    async def extract(*, caller_name, messages, **_kwargs):
+        assert caller_name == "browser_extract"
+        prompt = messages[0]["content"]
+        assert "Q17" in prompt and "D42" in prompt and "/detail" in prompt
+        field, = [field for field in fields if f"<trusted_extraction_instruction>{field}</trusted_extraction_instruction>" in prompt]
+        return {field: fields[field]}
+
+    model = AsyncMock(side_effect=extract)
+    monkeypatch.setattr(LLMClient, "call_with_retry", model)
+    result = await controller.run("读取出货记录", browser_page.url)
+
+    assert result["success"] == (status == "answered")
+    assert result["output"] == output
+    report = json.loads(Path(controller.tracer.report_path).read_text(encoding="utf-8"))
+    assert report["completion_status"] == status and report["output"] == output
+    rows = [json.loads(line) for line in Path(controller.tracer.trace_path).read_text(encoding="utf-8").splitlines()]
+    assert [row["action"] for row in rows] == ["extract", "extract", "extract", "done"]
+    assert json.loads(rows[0]["tool_output"])["data"] == json.loads(rows[1]["tool_output"])["data"] == {"批次": "Q17"}
+    assert json.loads(rows[2]["tool_output"])["data"] == {"货位": "D42"}
+    assert rows[-1]["completion_status"] == status
+    assert model.await_count == 2
 
 
 async def _run_extract_task(
