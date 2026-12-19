@@ -1,11 +1,4 @@
-"""浏览器操作工具集：8 个供 LLM 调用的异步工具函数。
-
-设计原则：
-- 除 SafetyError（安全拦截）外，所有异常都在工具内部捕获，
-  转换为 ToolResult(success=False, error_msg=...)，不向上抛出未捕获异常。
-- SafetyError 是唯一允许穿透工具边界的异常类型，交由上层 agent loop
-  决定是否终止任务 —— 这是刻意设计，安全拦截不应被静默吞掉。
-"""
+"""浏览器工具返回 ToolResult。安全拦截和抽取模型故障由控制器收尾。"""
 
 import asyncio
 import hashlib
@@ -13,16 +6,17 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Awaitable, Callable, Literal
+from time import monotonic
+from typing import Literal
 from urllib.parse import urlparse
 
 from anthropic.types import Message, TextBlock
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import Locator, TimeoutError as PlaywrightTimeoutError
 
 from agent.config import AgentConfig
-from agent.exceptions import BrowserError, LLMError, LLMProviderStopped, SafetyError
-from agent.llm_client import LLMClient, LLMOutputRetry
+from agent.exceptions import BrowserError, LLMError, SafetyError
+from agent.llm_client import LLMClient, LLMEmptyResponse, LLMOutputRetry
 from agent.observer import BrowserStateObserver, inspect_untrusted_content, merge_content_safety
 from agent.prompts import EXTRACTOR_SYSTEM, EXTRACTOR_USER_TMPL, format_untrusted_page_content
 from agent.tracer import TraceLogger
@@ -423,28 +417,52 @@ async def _compute_fingerprint(
         return None
 
 
-async def _try_click_css(page, selector: str, timeout: int) -> None:
-    await page.locator(selector).click(timeout=timeout)
+def _click_failure(label: str, exc: PlaywrightError, started: float) -> str:
+    message = str(exc)
+    if "intercepts pointer events" in message:
+        reason = "目标被遮挡"
+    elif "strict mode violation" in message:
+        reason = "匹配到多个元素"
+    elif "locator resolved to" in message:
+        reason = "已找到目标但未能点击"
+    elif isinstance(exc, PlaywrightTimeoutError):
+        reason = "等待可点击超时"
+    else:
+        reason = "定位或点击失败"
+    return f"{label} {reason} ({round((monotonic() - started) * 1000)}ms)"
 
 
-async def _try_click_text(page, text: str, timeout: int) -> None:
-    await page.get_by_text(text).click(timeout=timeout)
-
-
-async def _try_click_role(page, text: str, timeout: int) -> str:
-    """依次尝试 button / link 两种常见 role，返回实际命中的 role 名。"""
-    errors: list[Exception] = []
-    for role in ("button", "link"):
-        try:
-            # exact=True 按 role + 精确 name 命中唯一元素，避免子串匹配
-            # 触发 Playwright strict mode violation（多个候选时报错）。
-            await page.get_by_role(role, name=text, exact=True).click(timeout=timeout)
-            return role
-        except PlaywrightError as exc:
-            errors.append(exc)
-    if errors:
-        raise errors[-1]
-    raise BrowserError("role 降级未命中任何候选")
+async def _visible_click_target(
+    page, text: str, timeout: int, started: float,
+) -> tuple[tuple[str, str | None, Locator] | None, list[str]]:
+    """同时等待同名候选。探测阶段只等待可见性，不派发输入。"""
+    candidates = [
+        ("text", None, page.get_by_text(text, exact=True)),
+        ("role", "button", page.get_by_role("button", name=text, exact=True)),
+        ("role", "link", page.get_by_role("link", name=text, exact=True)),
+    ]
+    pending = {
+        asyncio.create_task(locator.wait_for(state="visible", timeout=timeout)): index
+        for index, (_, _, locator) in enumerate(candidates)
+    }
+    failures: list[str] = []
+    try:
+        while pending:
+            ready, _ = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in sorted(ready, key=pending.__getitem__):
+                candidate = candidates[pending.pop(task)]
+                try:
+                    task.result()
+                except PlaywrightError as exc:
+                    level, role, _ = candidate
+                    failures.append(_click_failure(f"{level}/{role}" if role else level, exc, started))
+                else:
+                    return candidate, failures
+        return None, failures
+    finally:
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 async def browser_click(
@@ -453,105 +471,80 @@ async def browser_click(
     text: str | None = None,
     config: AgentConfig | None = None,
 ) -> ToolResult:
-    """三级降级点击：CSS selector → get_by_text(text) → get_by_role()。
-
-    ToolResult.output 中以 JSON 字符串记录实际命中的 selector_level，
-    供 TraceLogger 写入 trace.jsonl 时使用。
-    """
-    timeout = config.browser_timeout if config else 15000
-    url_before = page.url
-
-    attempts: list[tuple[str, Callable[[], Awaitable[str | None]]]] = []
-    # 这里在 selector 形如 "text=xxx" 且 text 字段为空时，拆出 xxx 灌进
-    # text/role 降级链，让三级真正跑全；role 那级按 role+name 精准命中唯一按钮。
-    fallback_text: str | None = None
-    if selector and "=" in selector:
-        prefix, _, raw_value = selector.partition("=")
-        if prefix.strip() == "text" and raw_value.strip():
-            fallback_text = raw_value.strip()
-    effective_text = text or fallback_text
-
-    if selector:
-        selector_value: str = selector
-        attempts.append(("css", lambda: _try_click_css(page, selector_value, timeout)))
-    if effective_text:
-        text_value: str = effective_text
-        attempts.append(("text", lambda: _try_click_text(page, text_value, timeout)))
-        attempts.append(("role", lambda: _try_click_role(page, text_value, timeout)))
-
-    if not attempts:
+    """显式 selector 只匹配指定目标，纯文本候选共用一次点击预算。"""
+    if not selector and not text:
         return ToolResult(
-            success=False,
-            page_changed=False,
-            output=None,
+            success=False, page_changed=False, output=None,
             error_msg="browser_click 需要至少提供 selector 或 text 之一",
         )
 
-    # 点击前读取状态指纹（仅在确认有点击尝试时才读取，避免无 selector/text
-    # 时的快速失败路径也触发 page.evaluate）
+    timeout = config.browser_timeout if config else 15000
+    url_before = page.url
     noise_selectors = config.noise_selectors if config else ()
     before_fp = await _compute_fingerprint(page, noise_selectors)
-
-    last_error: Exception | None = None
-    for level, attempt in attempts:
-        try:
-            resolved_role = await attempt()
-            url_changed = page.url != url_before
-            if url_changed:
-                # 点击触发了跳转：等待新页面网络空闲，降低"跳转后元素消失/
-                # 半成品 DOM"导致后续 observe/click 误判的概率。networkidle
-                # 超时不视为点击失败——点击动作本身已经成功，这里只是尽力
-                # 让页面稳定下来，超时就降级放行，记录 warning 供排查。
-                try:
-                    await page.wait_for_load_state("networkidle", timeout=5000)
-                except PlaywrightTimeoutError as wait_exc:
-                    logger.warning(
-                        "browser_click 后等待 networkidle 超时（跳转已发生），降级继续: %s",
-                        wait_exc,
-                    )
-            else:
-                # [Y1-2] URL 未变化时，短暂等待 SPA 异步渲染完成，
-                # 避免读取指纹过早导致假阴性。等待超时不算错误。
-                try:
-                    await page.wait_for_timeout(_ASYNC_RENDER_WAIT_MS)
-                except PlaywrightError:
-                    pass
-
-            after_fp = await _compute_fingerprint(page, noise_selectors)
-
-            if before_fp is not None and after_fp is not None:
-                page_changed = before_fp != after_fp
-            else:
-                # [Y1] 指纹读取失败：回退为 url_changed，click 仍返回成功
-                page_changed = url_changed
-                logger.warning(
-                    "browser_click 状态指纹读取失败，回退为 URL 变化判断: "
-                    "before_fp_ok=%s, after_fp_ok=%s, url_changed=%s",
-                    before_fp is not None, after_fp is not None, url_changed,
+    started = monotonic()
+    attempt_ms = timeout
+    if selector:
+        level, resolved_role, target = "css", None, page.locator(selector)
+    else:
+        assert text is not None
+        candidate, failures = await _visible_click_target(page, text, timeout, started)
+        if candidate is None:
+            return ToolResult(
+                success=False, page_changed=False, output=None,
+                error_msg=f"点击失败（{'；'.join(failures)}）",
+            )
+        level, resolved_role, target = candidate
+        if timeout:
+            attempt_ms = timeout - int((monotonic() - started) * 1000)
+            if attempt_ms <= 0:
+                return ToolResult(
+                    success=False, page_changed=False, output=None,
+                    error_msg="点击失败（定位总时间已耗尽）",
                 )
 
-            output = json.dumps(
-                {
-                    "selector_level": level,
-                    "resolved_role": resolved_role if level == "role" else None,
-                },
-                ensure_ascii=False,
-            )
+    try:
+        await target.click(timeout=attempt_ms)
+    except PlaywrightError as exc:
+        # 一旦调用 click，结果可能包含已经派发的输入，绝不另换候选点击。
+        if re.search(r"(?m)^[ \t]*- click action done[ \t]*$", str(exc)):
+            # 导航可能仍未提交，留给下一次 observe 等待页面。
             return ToolResult(
-                success=True,
-                page_changed=page_changed,
-                output=output,
+                success=True, page_changed=page.url != url_before,
+                output=json.dumps({"selector_level": level, "resolved_role": resolved_role}),
                 error_msg=None,
             )
-        except Exception as exc:
-            last_error = exc
-            continue
+        label = f"{level}/{resolved_role}" if resolved_role else level
+        return ToolResult(
+            success=False, page_changed=False, output=None,
+            error_msg=f"点击失败（{_click_failure(label, exc, started)}）",
+        )
+
+    url_changed = page.url != url_before
+    try:
+        if url_changed:
+            await page.wait_for_load_state("networkidle", timeout=5000)
+        else:
+            await page.wait_for_timeout(_ASYNC_RENDER_WAIT_MS)
+    except PlaywrightError:
+        logger.warning("点击已执行，读取页面变化前的等待未完成")
+
+    after_fp = await _compute_fingerprint(page, noise_selectors)
+    if before_fp is not None and after_fp is not None:
+        page_changed = before_fp != after_fp
+    else:
+        page_changed = url_changed
+        logger.warning(
+            "browser_click 状态指纹读取失败，回退为 URL 变化判断: "
+            "before_fp_ok=%s, after_fp_ok=%s, url_changed=%s",
+            before_fp is not None, after_fp is not None, url_changed,
+        )
 
     return ToolResult(
-        success=False,
-        page_changed=False,
-        output=None,
-        error_msg=f"三级降级均未命中可点击元素: {last_error}",
+        success=True,
+        page_changed=page_changed,
+        output=json.dumps({"selector_level": level, "resolved_role": resolved_role}),
+        error_msg=None,
     )
 
 
@@ -656,6 +649,8 @@ def _parse_extract_response(message: Message) -> object:
     raw_output = "".join(text_parts)
 
     cleaned = raw_output.strip()
+    if not cleaned:
+        raise LLMEmptyResponse("Extractor 未收到可用的文本内容")
     if cleaned.startswith("```"):
         cleaned = cleaned.strip("`")
         cleaned = cleaned.split("\n", 1)[-1] if "\n" in cleaned else cleaned
@@ -796,10 +791,8 @@ async def browser_extract(
             system=EXTRACTOR_SYSTEM,
             messages=[{"role": "user", "content": base_prompt}],
         )
-    except LLMProviderStopped:
+    except LLMError:
         raise
-    except LLMError as exc:
-        return ToolResult(success=False, page_changed=False, output=None, error_msg=exc.message)
     except Exception as exc:
         # call_with_retry() 正常情况下失败耗尽会统一包装成 LLMError，这里兜底的是
         # 边界情况：比如 parse_response（_parse_extract_response）内部抛出了

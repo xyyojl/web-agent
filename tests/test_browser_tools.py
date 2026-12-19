@@ -4,6 +4,7 @@
   登录页检测）用轻量 Mock/Fake Page 对象模拟，不启动真实浏览器。
 """
 
+import asyncio
 import json
 from typing import Literal
 
@@ -695,7 +696,7 @@ async def test_browser_click_css_success():
     assert '"selector_level": "css"' in out
 
 
-async def test_browser_click_falls_back_from_css_to_text():
+async def test_browser_click_never_falls_back_from_explicit_selector():
     page = MagicMock()
     page.url = "https://x"
     page.evaluate = AsyncMock(return_value="Overview")
@@ -710,35 +711,34 @@ async def test_browser_click_falls_back_from_css_to_text():
     page.get_by_text.return_value = text_locator
 
     result = await browser_click(page, selector="css=#missing", text="提交")
-    assert result["success"] is True
-    out = result["output"]
-    assert out is not None
-    assert '"selector_level": "text"' in out
+    assert result["success"] is False
+    css_locator.click.assert_awaited_once_with(timeout=15000)
+    page.get_by_text.assert_not_called()
+    page.get_by_role.assert_not_called()
 
 
-async def test_browser_click_falls_back_to_role_when_css_and_text_fail():
+async def test_browser_click_falls_back_to_role_when_text_matches_hidden_element():
     page = MagicMock()
     page.url = "https://x"
     page.evaluate = AsyncMock(return_value="Overview")
     page.wait_for_timeout = AsyncMock(return_value=None)
 
-    css_locator = MagicMock()
-    css_locator.click = AsyncMock(side_effect=PlaywrightError("css 未命中"))
-    page.locator.return_value = css_locator
-
     text_locator = MagicMock()
-    text_locator.click = AsyncMock(side_effect=PlaywrightError("text 未命中"))
+    text_locator.wait_for = AsyncMock(side_effect=PlaywrightTimeoutError("locator resolved to <span hidden>"))
+    text_locator.click = AsyncMock()
     page.get_by_text.return_value = text_locator
 
     role_locator = MagicMock()
+    role_locator.wait_for = AsyncMock()
     role_locator.click = AsyncMock(return_value=None)
     page.get_by_role.return_value = role_locator
 
-    result = await browser_click(page, selector="css=#missing", text="提交")
+    result = await browser_click(page, text="提交")
     assert result["success"] is True
     out = result["output"]
     assert out is not None
     assert '"selector_level": "role"' in out
+    text_locator.click.assert_not_awaited()
 
 
 async def test_browser_click_all_levels_fail_returns_failure():
@@ -747,23 +747,64 @@ async def test_browser_click_all_levels_fail_returns_failure():
     page.evaluate = AsyncMock(return_value="Overview")
     page.wait_for_timeout = AsyncMock(return_value=None)
 
-    css_locator = MagicMock()
-    css_locator.click = AsyncMock(side_effect=PlaywrightError("css 未命中"))
-    page.locator.return_value = css_locator
-
     text_locator = MagicMock()
-    text_locator.click = AsyncMock(side_effect=PlaywrightError("text 未命中"))
+    text_locator.wait_for = AsyncMock(side_effect=PlaywrightError("text 未命中"))
     page.get_by_text.return_value = text_locator
 
     role_locator = MagicMock()
-    role_locator.click = AsyncMock(side_effect=PlaywrightError("role 未命中"))
+    role_locator.wait_for = AsyncMock(side_effect=PlaywrightError("role 未命中"))
     page.get_by_role.return_value = role_locator
 
-    result = await browser_click(page, selector="css=#missing", text="提交")
+    result = await browser_click(page, text="提交")
     assert result["success"] is False
     err = result["error_msg"]
     assert err is not None
-    assert "三级降级均未命中" in err
+    assert all(f"{stage} 定位或点击失败" in err for stage in ("text", "role/button", "role/link"))
+    assert "text 未命中" not in err
+
+
+async def test_click_candidates_wait_concurrently_for_the_shared_budget():
+    budgets = []
+    all_waiting = asyncio.Event()
+
+    async def never_visible(*, state, timeout):
+        assert state == "visible"
+        budgets.append(timeout)
+        if len(budgets) == 3:
+            all_waiting.set()
+        await asyncio.wait_for(all_waiting.wait(), timeout=1)
+        raise PlaywrightTimeoutError("waiting for locator")
+
+    page = MagicMock(url="https://example.test", evaluate=AsyncMock(return_value=""))
+    for locator in (page.get_by_text, page.get_by_role):
+        locator.return_value.wait_for = AsyncMock(side_effect=never_visible)
+        locator.return_value.click = AsyncMock()
+
+    result = await browser_click(page, text="提交", config=AgentConfig(browser_timeout=400))
+
+    assert not result["success"] and budgets == [400, 400, 400]
+    page.get_by_text.return_value.click.assert_not_awaited()
+    page.get_by_role.return_value.click.assert_not_awaited()
+
+
+@pytest.mark.parametrize("dispatched", [False, True])
+async def test_click_does_not_dispatch_role_after_click_timeout(dispatched):
+    page = MagicMock(url="https://example.test", evaluate=AsyncMock(return_value=""))
+    page.wait_for_timeout = AsyncMock()
+    text_target = page.get_by_text.return_value
+    role_target = page.get_by_role.return_value
+    text_target.wait_for = role_target.wait_for = AsyncMock()
+    role_target.click = AsyncMock()
+    message = "locator resolved to button"
+    if dispatched:
+        message += "\n  - click action done\n  - waiting for scheduled navigations to finish"
+    text_target.click = AsyncMock(side_effect=PlaywrightTimeoutError(message))
+
+    result = await browser_click(page, text="Confirm", config=AgentConfig(browser_timeout=500))
+
+    assert result["success"] is dispatched
+    text_target.click.assert_awaited_once()
+    role_target.click.assert_not_awaited()
 
 
 async def test_browser_click_without_selector_or_text_fails_fast():
@@ -776,24 +817,25 @@ async def test_browser_click_without_selector_or_text_fails_fast():
     assert "至少提供 selector 或 text" in err
 
 
-async def test_browser_click_extracts_fallback_text_from_text_equals_selector():
-    """selector='text=提交' 且未显式传 text 时，应拆出 '提交' 灌进 text/role 降级链。"""
+async def test_browser_click_preserves_explicit_text_selector_and_zero_timeout():
     page = MagicMock()
     page.url = "https://x"
     page.evaluate = AsyncMock(return_value="Overview")
     page.wait_for_timeout = AsyncMock(return_value=None)
 
     css_locator = MagicMock()
-    css_locator.click = AsyncMock(side_effect=PlaywrightError("css 未命中"))
+    css_locator.click = AsyncMock()
     page.locator.return_value = css_locator
 
     text_locator = MagicMock()
     text_locator.click = AsyncMock(return_value=None)
     page.get_by_text.return_value = text_locator
 
-    result = await browser_click(page, selector="text=提交")
+    result = await browser_click(page, selector="text=提交 >> nth=1", config=AgentConfig(browser_timeout=0))
     assert result["success"] is True
-    page.get_by_text.assert_called_with("提交")
+    page.locator.assert_called_once_with("text=提交 >> nth=1")
+    css_locator.click.assert_awaited_once_with(timeout=0)
+    page.get_by_text.assert_not_called()
 
 
 # ---------- browser_click page_changed semantics (DS-Y1) ----------
@@ -876,21 +918,19 @@ async def test_browser_click_fingerprint_failure_falls_back_to_url_changed(caplo
 
 
 async def test_browser_click_selector_level_output_unchanged():
-    """回归检查：三层 selector 降级及 selector_level 输出不改变。"""
+    """回归检查：纯文本点击继续记录实际命中的定位类型。"""
     page = MagicMock()
     page.url = "https://x"
     page.evaluate = AsyncMock(return_value="text")
     page.wait_for_timeout = AsyncMock(return_value=None)
 
-    css_locator = MagicMock()
-    css_locator.click = AsyncMock(side_effect=PlaywrightError("css 未命中"))
-    page.locator.return_value = css_locator
-
     text_locator = MagicMock()
+    text_locator.wait_for = AsyncMock()
     text_locator.click = AsyncMock(return_value=None)
     page.get_by_text.return_value = text_locator
+    page.get_by_role.return_value.wait_for = AsyncMock(side_effect=PlaywrightTimeoutError("waiting for role"))
 
-    result = await browser_click(page, selector="css=#missing", text="提交")
+    result = await browser_click(page, text="提交")
     assert result["success"] is True
     out = result["output"]
     assert out is not None

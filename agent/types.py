@@ -15,6 +15,7 @@ class Element(TypedDict):
     name:     str
     selector: str
     href:     str | None
+    center_obscured: NotRequired[bool]
 
 
 class ContentSafetySignal(TypedDict):

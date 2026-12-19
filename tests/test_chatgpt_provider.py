@@ -7,6 +7,7 @@ import sys
 import time
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -127,6 +128,35 @@ async def test_step4_completion_through_cli(monkeypatch, tmp_path, capsys, mode,
         assert report["completion_status"] is None
 
 
+@pytest.mark.parametrize("mode", ["split", "merged"])
+@pytest.mark.parametrize("premature", [False, True])
+async def test_completion_evidence_through_both_deciders(monkeypatch, tmp_path, mode, premature):
+    from agent.agent_controller import AgentController
+    from agent.observer import BrowserStateObserver
+
+    _configure_eval(monkeypatch, tmp_path)
+    BrowserStateObserver.observe.return_value["visible_text_summary"] = "# Quickstart\npip install webagent"
+    values = iter((["任务已完成"] if premature else []) + ["pip install webagent"])
+
+    def model(request):
+        if "tools" not in json.loads(request.content):
+            content = {"type": "message", "content": [{"type": "output_text", "text": "任务已完成"}]}
+        else:
+            content = {"type": "function_call", "name": "done", "arguments": json.dumps({
+                "plan": "任务已完成", "reason": "根据观察作答", "value": next(values),
+            })}
+        return _sse("response.completed", {"output": [content]})
+
+    _mock_responses(monkeypatch, model)
+    config = AgentConfig(llm_provider="chatgpt", model="test-model", planning_mode=mode,
+                         step_delay=0, trace_dir=str(tmp_path / "traces"))
+    result = await AgentController(config).run("只输出安装命令本身", "http://localhost:8080/text_find.html")
+
+    assert result["success"] and result["output"] == "pip install webagent"
+    assert result["steps"] == 1 + int(premature)
+    assert next(values, None) is None
+
+
 @pytest.mark.parametrize(("runner", "case_id"), [("eval", "L04"), ("eval", "L05"), ("ablation", "L05")])
 async def test_step4_needs_input_is_scored_failure_without_judge(monkeypatch, tmp_path, runner, case_id):
     from eval import run_ablation
@@ -157,6 +187,113 @@ async def test_step4_needs_input_is_scored_failure_without_judge(monkeypatch, tm
         assert record["input_request"] == archived_question
         assert record["score_exclusion"] is None and record["judge_status"] == "not_run"
         assert record["judge_request_usage"]["attempts"] == 0
+
+
+@pytest.mark.parametrize("runner", ["eval", "ablation"])
+@pytest.mark.parametrize("outcome", ["timeout", "empty", "parse", "recovery", "wrong_answer", "quota"])
+async def test_extractor_failure_scoring_through_runners(monkeypatch, tmp_path, runner, outcome):
+    from eval import run_ablation
+
+    _configure_eval(monkeypatch, tmp_path)
+    monkeypatch.setenv("WEBAGENT_PLANNING_MODE", "merged")
+    monkeypatch.setenv("WEBAGENT_STEP_DELAY", "0")
+    monkeypatch.setenv("WEBAGENT_LLM_RETRY", "2")
+    monkeypatch.setattr("agent.llm_client.asyncio.sleep", AsyncMock())
+    monkeypatch.setattr(run_ablation, "_RESULTS_PATH", str(tmp_path / "default-ablation.json"))
+
+    async def open_page(executor, url):
+        executor.page = SimpleNamespace(evaluate=AsyncMock(return_value=[]))
+        return {"success": True}
+
+    monkeypatch.setattr("agent.executor.PlaywrightExecutor.open", open_page)
+
+    def tool(name, **arguments):
+        return _sse("response.completed", {"usage": {"output_tokens": 5}, "output": [{
+            "type": "function_call", "name": name,
+            "arguments": json.dumps({"plan": "依据页面内容", "reason": "按任务处理", **arguments}),
+        }]})
+
+    def extracted(text):
+        return _sse("response.completed", {"usage": {"output_tokens": 7}, "output": [{
+            "type": "message", "content": [{"type": "output_text", "text": text}],
+        }]})
+
+    def timeout(request):
+        raise httpx.ReadTimeout("fixture timeout", request=request)
+
+    responses = [tool("extract", instruction="读取安装命令")]
+    if outcome == "timeout":
+        responses += [timeout, timeout]
+    elif outcome == "empty":
+        responses += [extracted(" "), extracted(" ")]
+    elif outcome == "parse":
+        responses += [extracted("invalid"), extracted("still invalid")]
+    elif outcome == "quota":
+        responses += [_sse("response.failed", {
+            "error": {"code": "subscription_sharing_usage_limit_exceeded"},
+            "usage": {"output_tokens": 11},
+        })]
+    else:
+        responses += [timeout, extracted('{"command":"pip install webagent"}'), tool(
+            "done", value="pip install webagent" if outcome == "recovery" else "pip install other",
+        )]
+
+    calls = []
+
+    def model(request):
+        index = len(calls) % len(responses)
+        assert bool(json.loads(request.content).get("tools")) == (index == 0 or index == 3)
+        calls.append(index)
+        response = responses[index]
+        return response(request) if callable(response) else response
+
+    _mock_responses(monkeypatch, model)
+    archive = tmp_path / "eval-20261218"
+    command = (
+        run_eval.main_async("local", "L02", artifact_dir=str(archive))
+        if runner == "eval" else run_ablation.main_async("local", "L02", str(archive), 1, [])
+    )
+    expected_reports = 1 if runner == "eval" or outcome == "quota" else 2
+    infra_failure = outcome in {"timeout", "empty"}
+    if outcome == "quota":
+        with pytest.raises(SystemExit) as stopped:
+            await command
+        assert stopped.value.code == 1 and not archive.exists()
+    else:
+        await command
+        if runner == "eval":
+            records = json.loads((archive / "results.json").read_text(encoding="utf-8"))["cases"]
+        else:
+            groups = json.loads((archive / "ablation_results.json").read_text(encoding="utf-8"))["groups"]
+            assert all(group["total"] == int(not infra_failure) for group in groups.values())
+            records = [group["cases"][0]["runs"][0] for group in groups.values()]
+        assert len(records) == expected_reports
+        assert all(record["score_exclusion"] == ("infrastructure" if infra_failure else None)
+                   for record in records)
+        assert all(record.get("succeeded", record.get("success")) == (outcome == "recovery")
+                   for record in records)
+
+    assert calls == list(range(len(responses))) * expected_reports
+    reports = list((tmp_path / "traces").rglob("report.json"))
+    assert len(reports) == expected_reports
+    for report_path in reports:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        prefix = {"timeout": "llm_unavailable:", "empty": "llm_unavailable:",
+                  "parse": "llm_invalid_output:", "quota": "llm_unavailable:"}
+        if outcome in prefix:
+            assert report["fail_reason"].startswith(prefix[outcome])
+            assert report["recorded_steps"] == 1
+            trace_path = report_path.with_name("trace.jsonl")
+            row, = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+            assert row["action"] == "extract" and not row["success"] and row["tool_output"] is None
+            assert row["error_msg"] == ("抽取模型输出解析失败" if outcome == "parse" else "抽取模型请求未完成")
+            assert 0 < row["request_event_end"] == report["request_tail_start"] == report["request_tail_end"]
+        else:
+            assert report["success"] and report["recorded_steps"] == 2
+        request_usage = report["request_usage"]
+        assert request_usage["attempts"] == len(responses)
+        known_output = {"timeout": 5, "empty": 19, "parse": 19, "quota": 16, "recovery": 17, "wrong_answer": 17}
+        assert request_usage["tokens"]["output_tokens"]["known_total"] == known_output[outcome]
 
 
 @pytest.mark.parametrize("runner", ["eval", "ablation"])

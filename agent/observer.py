@@ -270,7 +270,7 @@ _EXTRACT_TEXT_JS = r"""
 """
 
 # 提取交互元素：button > a > input > select 的优先级顺序，
-# 只保留 role/name/唯一 selector，selector 优先用唯一 text=，退化到完整 CSS 路径。
+# 选择器绑定到具体元素，避免相同文本出现在不同类型元素时误匹配。
 _EXTRACT_ELEMENTS_JS = """
 (maxElements) => {
     const isVisible = (el) => {
@@ -298,26 +298,26 @@ _EXTRACT_ELEMENTS_JS = """
             }
             return `css=body > ${parts.join(" > ")}`;
         };
-        // text= 定位只应保留给 button/a 这类靠可见文字辨识的元素；
-        // 文本必须在同标签的可见元素中唯一，否则 Playwright strict mode 会失败。
-        // 表单控件一律优先用 css=#id，其次退化到完整 CSS 路径。
-        const isFormControl = tag === "input" || tag === "select" || tag === "textarea";
-        if (!isFormControl) {
-            const text = (el.innerText || "").trim();
-            const sameTextVisibleElements = Array.from(document.querySelectorAll(tag)).filter(
-                (candidate) => isVisible(candidate) && (candidate.innerText || "").trim() === text
-            );
-            if (text && text.length <= 60 && sameTextVisibleElements.length === 1) {
-                return `text=${text}`;
-            }
-        }
         if (el.id) {
-            return `css=#${el.id}`;
+            const selector = `#${CSS.escape(el.id)}`;
+            if (document.querySelectorAll(selector).length === 1) return `css=${selector}`;
         }
         if (el.name) {
-            return `css=${tag}[name='${el.name}']`;
+            const selector = `${tag}[name=${CSS.escape(el.name)}]`;
+            if (document.querySelectorAll(selector).length === 1) return `css=${selector}`;
         }
         return fullCssPath();
+    };
+
+    const centerObscured = (el) => {
+        const rect = el.getBoundingClientRect();
+        const left = Math.max(0, rect.left);
+        const right = Math.min(window.innerWidth, rect.right);
+        const top = Math.max(0, rect.top);
+        const bottom = Math.min(window.innerHeight, rect.bottom);
+        if (right <= left || bottom <= top) return false;
+        const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+        return hit !== null && !el.contains(hit);
     };
 
     const roleFor = (el) => {
@@ -393,6 +393,7 @@ _EXTRACT_ELEMENTS_JS = """
                 name: nameFor(el),
                 selector: selector,
                 href: href,
+                center_obscured: centerObscured(el),
             });
         }
         if (results.length >= maxElements) break;
@@ -468,15 +469,17 @@ class BrowserStateObserver:
         raw_elements: list[dict] = await page.evaluate(
             _EXTRACT_ELEMENTS_JS, self.config.obs_max_elements
         )
-        interactive_elements: list[Element] = [
-            Element(
+        interactive_elements: list[Element] = []
+        for item in raw_elements[: self.config.obs_max_elements]:
+            element = Element(
                 role=item.get("role", ""),
                 name=item.get("name", ""),
                 selector=item.get("selector", ""),
                 href=item.get("href"),
             )
-            for item in raw_elements[: self.config.obs_max_elements]
-        ]
+            if item.get("center_obscured") is True:
+                element["center_obscured"] = True
+            interactive_elements.append(element)
 
         content_safety = merge_content_safety(
             inspect_untrusted_content(title, "page_title"),

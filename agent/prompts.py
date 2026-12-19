@@ -145,6 +145,7 @@ PLANNER_SYSTEM = f"""你是一个 Web 自动化任务的规划助手（Planner�
 - 交互元素列表里 [select] 标注的是原生 <select> 下拉框。需要切换且已知目标选项时，
   直接计划「将 XX 下拉框切换为 YY」。点击不会展开选项。必须由用户指定选项才能继续时，
   请提出具体问题。
+- center_obscured=true 表示当前视口中元素的可见区域中心被遮挡。先检查是否有可关闭的遮挡层或可用的滚动动作。
 - 若任务已完成，明确说明「任务已完成」并给出最终答案。给答案时遵循：
 {_FINAL_ANSWER_COVERAGE}
 - 必须由用户补充信息才能继续时，明确说明「需要用户输入」并提出具体问题。
@@ -200,8 +201,8 @@ SELECTOR_TOOLS = [
     {
         "name": "click",
         "description": (
-            "点击页面上的一个元素。selector 优先于 text："
-            "若两者都提供，先尝试 selector，失败后再按文本降级匹配。"
+            "点击页面上的一个元素。提供 selector 时只点击其指定目标。"
+            "selector 失败后重新观察目标。仅提供 text 时按精确文本和角色定位。"
         ),
         "input_schema": {
             "type": "object",
@@ -212,7 +213,7 @@ SELECTOR_TOOLS = [
                 },
                 "text": {
                     "type": "string",
-                    "description": "目标元素的可见文本，用于 selector 不可用时的降级匹配。",
+                    "description": "未提供 selector 时，用目标元素的精确可见文本或无障碍名称定位。",
                 },
                 "reason": {
                     "type": "string",

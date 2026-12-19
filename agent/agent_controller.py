@@ -43,6 +43,12 @@ _HISTORY_TEXT_LIMIT = 200  # 单条 history 摘要（plan/reason 等自然语言
 # 在下一步真正看到"任务已经可以 done 了"。
 _EXTRACT_OUTPUT_HISTORY_LIMIT = 3000
 
+_EMPTY_COMPLETION_VALUES = frozenset({
+    "任务已完成", "已找到所需信息", "task completed", "task complete",
+})
+_PAGE_STATUS_LABEL_RE = re.compile(r"^(?:status|task status|状态|当前状态|任务状态)\s*[:：]\s*", re.IGNORECASE)
+_HISTORY_ECHO_RE = re.compile(r"^[ \t]*(上一步意图|已执行|执行反馈)[ \t]*[:：]", re.MULTILINE)
+
 # 连续 N 次动作完全相同（action/selector/text/value 四元组一致）时，
 # 在下一次调用前往 history 里注入一条纠偏提示；如果纠偏后仍然连续
 # 重复到 ABORT 阈值，直接提前终止任务，不再耗到 max_steps——既避免
@@ -200,6 +206,10 @@ def _summarize_result(action: LLMAction, result: ToolResult) -> str:
 
     if action["action"] == "screenshot":
         return f"成功，截图已保存到 {result.get('output') or '(路径未知)'}"
+
+    if action["action"] == "click":
+        change = "检测到页面变化" if result["page_changed"] else "未检测到页面变化"
+        return f"点击已执行，{change}。请核对反馈是否对应任务中的对象，再决定是否继续。"
 
     return "成功"
 
@@ -666,7 +676,7 @@ class AgentController:
                     content_safety,
                 )
 
-                if action["action"] == "done":
+                if action["action"] == "done" and result["success"]:
                     done_value = action["value"]
                     assert done_value is not None  # 'done' 分支的 value 由 SEL-001 保证必填，帮助类型收窄
                     return self._finalize(
@@ -740,6 +750,24 @@ class AgentController:
             prompt_output = _unique_prompt_output(task, obs)
             if prompt_output is not None:
                 action = {**action, "selector": None, "text": None, "value": prompt_output}
+            else:
+                value = _normalize_strict_done_value(task, action.get("value") or "")
+                status_text = value.strip().strip("`\"'“”").rstrip("。.!！").strip().casefold()
+                visible = obs["visible_text_summary"]
+                page_backed_status = status_text in _EMPTY_COMPLETION_VALUES and (
+                    (_STRICT_RAW_OUTPUT_RE.search(task) and value in visible)
+                    or any(
+                        _PAGE_STATUS_LABEL_RE.sub("", _strip_structural_prefix(line.strip()))
+                        .rstrip("。.!！").strip().casefold() == status_text
+                        for line in visible.splitlines()
+                    )
+                )
+                history_echo = len(set(_HISTORY_ECHO_RE.findall(plan))) == 3
+                if history_echo or (status_text in _EMPTY_COMPLETION_VALUES and not page_backed_status):
+                    return obs, plan, action, ToolResult(
+                        success=False, page_changed=False, output=None,
+                        error_msg="完成状态没有提供实际答案，请根据页面或已执行动作返回所需结果。",
+                    ), content_safety
 
         # 确定性拦截：click 目标元素若在 observe() 结果里被标注为
         # role=select（原生 <select> 下拉框），直接判定这一步失败，不真的执行点击。
@@ -819,6 +847,19 @@ class AgentController:
                     restricted_history=restricted_history,
                     safe_safety_evidence=error_msg if redact_trace and exc.trigger == "sensitive_field" else None,
                 )
+            raise
+        except LLMError as exc:
+            # 工具执行已经开始。保留失败步骤和请求边界，故障分类交给 run()。
+            observed_safety = obs.get("content_safety", content_safety)
+            self.tracer.record(
+                step, obs, plan, action,
+                ToolResult(
+                    success=False, page_changed=False, output=None,
+                    error_msg=("抽取模型输出解析失败" if exc.stage == "parse" else "抽取模型请求未完成"),
+                ),
+                content_safety=content_safety if observed_safety["status"] == "clean" else observed_safety,
+                restricted_history=self._report_content_safety is not None,
+            )
             raise
 
         # browser_extract 会把全量链接检测结果合并回同一个 observation，避免

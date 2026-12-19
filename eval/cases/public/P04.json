@@ -5,8 +5,8 @@
   "task": "抽取 playwright PyPI 页面的最新版本号和发布日期，以 JSON 对象格式返回（含 version、date 两个字段）",
   "url": "https://pypi.org/project/playwright/",
   "expected_output": {
-    "version": "1.62.0",
-    "date": "Aug 1, 2026"
+    "version": "1.66.1",
+    "date": "Dec 18, 2026"
   },
   "verify_mode": "json_schema",
   "difficulty": "medium",

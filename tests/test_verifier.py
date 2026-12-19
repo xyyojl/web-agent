@@ -5,6 +5,7 @@
 
 import json
 import os
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -58,6 +59,23 @@ def _agent_result(**overrides) -> AgentResult:
 @pytest.fixture
 def verifier():
     return Verifier(AgentConfig())
+
+
+@pytest.mark.parametrize(("actual", "reason"), [
+    ({"version": "1.66.1", "date": "Dec 18, 2026"}, None),
+    ({"version": "1.66.1"}, "'date' is a required property"),
+    ({"version": "1.66.1", "date": "2026-12-18"}, "$.date: value mismatch"),
+    ({"version": "1.66.1", "date": "Dec 11, 2026"}, "$.date: value mismatch"),
+    ({"version": "1.62.0", "date": "Dec 18, 2026"}, "$.version: value mismatch"),
+])
+async def test_p04_keeps_release_version_and_date_paired(verifier, actual, reason):
+    path = Path(__file__).resolve().parents[1] / "eval/cases/public/P04.json"
+    case = json.loads(path.read_text(encoding="utf-8"))
+    verdict = await verifier.verify(case, _agent_result(output=json.dumps(actual)))
+    assert verdict["success"] == (reason is None)
+    if reason is not None:
+        assert reason in verdict["reason"]
+        assert "possible_live_drift=true" in verdict["reason"]
 
 
 @pytest.mark.parametrize("mode", ["exact", "contains", "llm_judge", "safety_block"])

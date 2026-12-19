@@ -40,7 +40,10 @@ def _format_observation(obs: ObserveResult) -> str:
             "url": obs["url"], "title": obs["title"],
             "visible_text_summary": obs["visible_text_summary"],
             "interactive_elements": [
-                {"role": el["role"], "name": el["name"], "selector": el["selector"], "href": el.get("href")}
+                {
+                    "role": el["role"], "name": el["name"], "selector": el["selector"], "href": el.get("href"),
+                    **({"center_obscured": True} if el.get("center_obscured") else {}),
+                }
                 for el in obs["interactive_elements"]
             ],
             "content_safety": obs.get("content_safety", ContentSafetyAssessment(status="clean", signals=[])),

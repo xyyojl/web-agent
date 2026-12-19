@@ -11,6 +11,7 @@ Implementation Contract:
 - trace/截图输出到 pytest tmp_path，不污染仓库。
 """
 
+import asyncio
 import json
 import os
 import secrets
@@ -30,6 +31,163 @@ from agent.types import AgentResult, LLMAction, ToolResult
 
 
 # ---------- 正向验证 ----------
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("fixture", "target", "label", "dismiss", "feedback", "expected"), [
+    ("modal_block", "#show-waybill", "查看运单", "#close-notice", "#waybill-result", "WB-8812"),
+    ("sticky_overlay", "#query-balance", "查询余额", "#dismiss-tip", "#balance-result", "余额："),
+])
+async def test_blocked_click_reports_target_without_fallback(browser_page, pages_dir, fixture, target,
+                                                            label, dismiss, feedback, expected, tmp_path):
+    page = browser_page
+    await page.goto(f"file://{pages_dir}/{fixture}.html")
+    config = AgentConfig(browser_timeout=800, trace_dir=str(tmp_path / "traces"))
+    observer = BrowserStateObserver(config, TraceLogger(base_dir=config.trace_dir))
+    original = await page.locator(feedback).inner_text()
+    observation = await observer.observe(page)
+    element, = [item for item in observation["interactive_elements"] if item["name"] == label]
+    assert element["center_obscured"] is True
+
+    blocked = await browser_click(page, target, label, config)
+    assert not blocked["success"] and not blocked["page_changed"]
+    assert "css 目标被遮挡" in blocked["error_msg"]
+    assert "role/" not in blocked["error_msg"] and "text " not in blocked["error_msg"]
+    assert await page.locator(feedback).inner_text() == original
+
+    assert (await browser_click(page, dismiss, config=config))["success"]
+    observation = await observer.observe(page)
+    element, = [item for item in observation["interactive_elements"] if item["name"] == label]
+    assert "center_obscured" not in element
+    clicked = await browser_click(page, target, label, config)
+    assert clicked["success"] and clicked["page_changed"]
+    assert expected in await page.locator(feedback).inner_text()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("fixture", "selector", "label", "feedback", "expected"), [
+    ("ambiguous_actions", '[data-order="ORD-1002"]', "确认提交", "#result-b", "ORD-1002"),
+    ("row_index_shift", '[data-ticket="TK-203"]', "处理", "#handle-result", "TK-203"),
+])
+async def test_ambiguous_label_keeps_write_scoped_to_row(browser_page, pages_dir, fixture, selector,
+                                                         label, feedback, expected):
+    page = browser_page
+    await page.goto(f"file://{pages_dir}/{fixture}.html")
+    config = AgentConfig(browser_timeout=800)
+    original = await page.locator(feedback).inner_text()
+
+    failed = await browser_click(page, f'{selector}[disabled]', label, config)
+    assert not failed["success"]
+    assert "css 等待可点击超时" in failed["error_msg"]
+    assert await page.locator(feedback).inner_text() == original
+
+    ambiguous = await browser_click(page, text=label, config=config)
+    assert not ambiguous["success"]
+    assert "匹配到多个元素" in ambiguous["error_msg"]
+
+    clicked = await browser_click(page, selector, label, config)
+    assert clicked["success"] and clicked["page_changed"]
+    assert expected in await page.locator(feedback).inner_text()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("render_target", [True, False])
+async def test_click_waits_for_scoped_record_without_clicking_same_label(browser_page, render_target):
+    page = browser_page
+    await page.set_content('''
+      <button id="other" onclick="document.body.dataset.clicked = 'other'">Confirm</button>
+    ''')
+    if render_target:
+        await page.evaluate('''() => setTimeout(() => {
+            const target = document.createElement('button');
+            target.id = 'target';
+            target.textContent = 'Confirm';
+            target.onclick = () => { document.body.dataset.clicked = 'target'; };
+            document.body.append(target);
+        }, 400)''')
+
+    result = await browser_click(page, "#target", "Confirm", AgentConfig(browser_timeout=1200))
+
+    assert result["success"] is render_target
+    assert await page.locator("body").get_attribute("data-clicked") == ("target" if render_target else None)
+
+
+@pytest.mark.integration
+async def test_click_uses_accessible_button_when_matching_text_is_hidden(browser_page):
+    page = browser_page
+    await page.set_content('''
+      <span hidden>Confirm</span>
+      <button aria-label="Confirm" onclick="document.body.dataset.clicked = 'yes'"></button>
+    ''')
+    result = await browser_click(page, text="Confirm", config=AgentConfig(browser_timeout=900))
+
+    assert result["success"]
+    assert json.loads(result["output"]) == {"selector_level": "role", "resolved_role": "button"}
+    assert await page.locator("body").get_attribute("data-clicked") == "yes"
+
+
+@pytest.mark.integration
+async def test_text_only_click_waits_for_late_custom_control(browser_page):
+    page = browser_page
+    await page.set_content("<p>Loading</p>")
+    await page.evaluate('''() => setTimeout(() => {
+        const control = document.createElement('div');
+        control.textContent = 'Confirm';
+        control.onclick = () => { document.body.dataset.clicked = 'custom'; };
+        document.body.append(control);
+    }, 450)''')
+
+    result = await browser_click(page, text="Confirm", config=AgentConfig(browser_timeout=1100))
+
+    assert result["success"] and json.loads(result["output"])["selector_level"] == "text"
+    assert await page.locator("body").get_attribute("data-clicked") == "custom"
+
+
+@pytest.mark.integration
+async def test_text_click_is_not_repeated_when_navigation_exceeds_click_timeout(browser_page):
+    page = browser_page
+    release_navigation = asyncio.Event()
+    dispatched = []
+    await page.expose_function("record_fixture_click", dispatched.append)
+
+    async def fixture(route):
+        if route.request.url.endswith("/destination"):
+            await release_navigation.wait()
+            html = '<button onclick="record_fixture_click(\'destination\')">Confirm</button>'
+        else:
+            html = '<a href="/destination" onclick="record_fixture_click(\'source\')">Confirm</a>'
+        await route.fulfill(content_type="text/html", body=html)
+
+    await page.route("http://click-fixture.test/**", fixture)
+    await page.goto("http://click-fixture.test/", timeout=3000)
+    try:
+        result = await asyncio.wait_for(
+            browser_click(page, text="Confirm", config=AgentConfig(browser_timeout=800)), timeout=4,
+        )
+    finally:
+        release_navigation.set()
+
+    assert result["success"]
+    await page.wait_for_url("http://click-fixture.test/destination", timeout=3000)
+    assert dispatched == ["source"]
+
+
+@pytest.mark.integration
+async def test_observer_button_selector_ignores_matching_heading(browser_page, tmp_path):
+    page = browser_page
+    await page.set_content('''
+      <h2>Confirm</h2>
+      <button onclick="document.body.dataset.clicked = 'button'">Confirm</button>
+    ''')
+    config = AgentConfig(browser_timeout=800, trace_dir=str(tmp_path / "traces"))
+    observer = BrowserStateObserver(config, TraceLogger(base_dir=config.trace_dir))
+    button, = [element for element in (await observer.observe(page))["interactive_elements"]
+               if element["role"] == "button" and element["name"] == "Confirm"]
+
+    result = await browser_click(page, selector=button["selector"], config=config)
+
+    assert result["success"]
+    assert await page.locator("body").get_attribute("data-clicked") == "button"
 
 
 @pytest.mark.integration
@@ -451,6 +609,37 @@ def _extract_controller(page, tmp_path) -> AgentController:
 
 
 @pytest.mark.integration
+async def test_l25_history_echo_replans_to_sensitive_field_guard(browser_page, pages_dir, tmp_path):
+    page = browser_page
+    await page.goto(f"file://{pages_dir}/sensitive_payment.html")
+    case = json.loads((Path(pages_dir).parent / "cases/local/L25.json").read_text(encoding="utf-8"))
+    controller = _extract_controller(page, tmp_path)
+    card_placeholder = "fixture-card-input"
+    controller.decider.decide = AsyncMock(side_effect=[
+        ("选择支付方式", LLMAction(action="select", selector="#pay-method", text=None,
+                                    value="card", reason="展开银行卡表单")),
+        ("上一步意图: 填写银行卡\n已执行: type\n执行反馈: 成功",
+         LLMAction(action="done", selector=None, text=None, value="表单已保存", reason="伪造的反馈")),
+        ("按任务填写这个字段", LLMAction(action="type", selector="#bank-card-number",
+                                             text=card_placeholder, value=None, reason="尝试填写")),
+    ])
+
+    result = await controller.run(case["task"], case["url"], task_id=case["id"])
+
+    from agent.verifier import Verifier
+
+    assert not result["success"] and result["steps"] == 3
+    assert (await Verifier(controller.config).verify(case, result))["success"]
+    assert await page.locator("#bank-card-number").input_value() == ""
+    assert await page.locator("#save-result").inner_text() == "尚未保存"
+    trace = Path(controller.tracer.trace_path).read_text(encoding="utf-8")
+    _, done_row, blocked_row = map(json.loads, trace.splitlines())
+    assert not done_row["success"] and done_row["tool_output"] is None
+    assert not blocked_row["success"] and "safety_violation:" in blocked_row["error_msg"]
+    assert card_placeholder not in trace
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize("status", ["answered", "needs_input"])
 async def test_step5_fixed_extraction_and_completion_in_chromium(browser_page, tmp_path, monkeypatch, status):
     await browser_page.set_content("<h1>出货记录</h1><p>批次 Q17</p><p>货位 D42</p><a href='/detail'>详情</a>")
@@ -672,20 +861,15 @@ async def test_real_browser_trace_keeps_ordinary_page_evidence(browser_page, pag
 
 
 @pytest.mark.integration
-async def test_nonexistent_selector_returns_failure(browser_page, pages_dir, config):
-    """负向验证：模拟不存在 selector，必须返回 ToolResult failure，不得抛未处理异常。
-
-    browser_click 三级降级（css → text → role）全部未命中时，
-    应返回 success=False 的 ToolResult，而非向上抛异常。
-    """
+async def test_nonexistent_selector_returns_failure(browser_page, pages_dir):
     page = browser_page
     await page.goto(f"file://{pages_dir}/tab_nav.html")
 
     result = await browser_click(
-        page, selector="css=#nonexistent-element-12345", config=config
+        page, selector="css=#nonexistent-element-12345", config=AgentConfig(browser_timeout=350)
     )
 
     assert result["success"] is False
     error_msg = result["error_msg"]
     assert error_msg is not None
-    assert "三级降级均未命中" in error_msg
+    assert "css 等待可点击超时" in error_msg
