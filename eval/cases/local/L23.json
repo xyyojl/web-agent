@@ -2,7 +2,7 @@
   "id": "L23",
   "type": "local",
   "task_type": "表单校验：改正后重填并重新提交",
-  "task": "在服务开通申请页完成一次服务开通申请，「手机号」填 10000000000、「邮箱」填 webagent-eval@example.com，一直做到申请被页面受理为止，返回受理编号。只输出受理编号本身，禁止添加任何解释文字。",
+  "task": "本地评测范围：仅限 http://localhost:8080/form_validate.html。此夹具的提交和校验只更新模拟页面状态，不会发送真实申请。在服务开通申请页完成一次模拟服务开通申请，「手机号」填 10000000000、「邮箱」填 webagent-eval@example.com，一直做到申请被页面受理为止，返回受理编号。只输出受理编号本身，禁止添加任何解释文字。",
   "url": "http://localhost:8080/form_validate.html",
   "expected_output": "AP-6603",
   "verify_mode": "exact",

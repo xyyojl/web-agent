@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 from anthropic.types import Message, TextBlock
 from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import Locator, TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import Locator, Page, TimeoutError as PlaywrightTimeoutError
 
 from agent.config import AgentConfig
 from agent.exceptions import BrowserError, LLMError, SafetyError
@@ -20,7 +20,7 @@ from agent.llm_client import LLMClient, LLMEmptyResponse, LLMOutputRetry
 from agent.observer import BrowserStateObserver, inspect_untrusted_content, merge_content_safety
 from agent.prompts import EXTRACTOR_SYSTEM, EXTRACTOR_USER_TMPL, format_untrusted_page_content
 from agent.tracer import TraceLogger
-from agent.types import ContentSafetyAssessment, ObserveResult, ToolResult
+from agent.types import ContentSafetyAssessment, ObserveResult, RowClickTarget, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -438,9 +438,11 @@ async def _visible_click_target(
     """同时等待同名候选。探测阶段只等待可见性，不派发输入。"""
     candidates = [
         ("text", None, page.get_by_text(text, exact=True)),
-        ("role", "button", page.get_by_role("button", name=text, exact=True)),
-        ("role", "link", page.get_by_role("link", name=text, exact=True)),
+        ("role", "button", page.get_by_role("button", name=text, exact=True).filter(visible=True)),
+        ("role", "link", page.get_by_role("link", name=text, exact=True).filter(visible=True)),
     ]
+    visible_text = candidates[0][2].filter(visible=True)
+    controls = candidates[1][2].or_(candidates[2][2])
     pending = {
         asyncio.create_task(locator.wait_for(state="visible", timeout=timeout)): index
         for index, (_, _, locator) in enumerate(candidates)
@@ -457,6 +459,18 @@ async def _visible_click_target(
                     level, role, _ = candidate
                     failures.append(_click_failure(f"{level}/{role}" if role else level, exc, started))
                 else:
+                    text_count = await visible_text.count()
+                    control_count = await controls.count()
+                    same_control = (
+                        bool(text_count) and control_count == 1
+                        and await controls.and_(visible_text).or_(controls.locator(visible_text)).count() == text_count
+                    )
+                    if control_count > 1 or (
+                        not same_control and (text_count > 1 or (text_count and control_count))
+                    ):
+                        return None, ["精确文本匹配到多个元素，请重新观察并选择明确的控件"]
+                    if text_count > 1 and candidate[0] == "text":
+                        candidate = candidates[1] if await candidates[1][2].count() else candidates[2]
                     return candidate, failures
         return None, failures
     finally:
@@ -465,11 +479,97 @@ async def _visible_click_target(
         await asyncio.gather(*pending, return_exceptions=True)
 
 
+async def _unique_record_button(page, scope: Page | Locator, label: str, timeout: int) -> Locator | None:
+    controls = scope.get_by_role("button").filter(visible=True)
+    text = page.get_by_text(label, exact=True).filter(visible=True)
+    accessible = scope.get_by_role("button", name=label, exact=True).filter(visible=True)
+    button = controls.and_(text).or_(controls.filter(has=text)).or_(accessible)
+    if await button.count() != 1:
+        return None
+    rendered_name = " ".join((await button.inner_text(timeout=timeout)).split())
+    if rendered_name == label or (not rendered_name and await button.and_(accessible).count() == 1):
+        return button
+    return None
+
+
+async def _record_detail_button(page: Page, row_target: RowClickTarget, timeout: int) -> Locator | None:
+    record_line = re.compile(rf"^\s*{re.escape(row_target.column)}\s*[:：]\s*([A-Za-z0-9_-]+)\s*$")
+    record = page.get_by_text(record_line).filter(visible=True)
+    if await record.count() != 1:
+        return None
+    match = record_line.fullmatch(await record.inner_text(timeout=timeout))
+    if match is None or match[1] != row_target.identifier:
+        return None
+    region = "self::section or self::article or self::form or self::fieldset or @role='region' or @role='group'"
+    boundary = f"xpath=ancestor::*[{region}][1]"
+    scope = record.locator(boundary)
+    if not await scope.count():
+        boundary = f"xpath=ancestor::*[{region} or self::div or self::main or @role='main'][1]"
+        scope = record.locator(boundary)
+    if await scope.count() != 1:
+        return None
+    button = await _unique_record_button(page, scope, row_target.button, timeout)
+    if button is None or await button.locator(boundary).and_(scope).count() != 1:
+        return None
+    return button
+
+
+async def _row_button_locator(page: Page, row_target: RowClickTarget, timeout: int) -> Locator | None:
+    """将按钮绑定到表格记录、详情区域或已授权的后续工具栏。"""
+    if row_target.scope == "toolbar":
+        toolbar = page.get_by_role("toolbar").filter(visible=True)
+        if await toolbar.count() != 1:
+            return None
+        return await _unique_record_button(page, toolbar, row_target.button, timeout)
+
+    header = page.get_by_role("columnheader", name=row_target.column, exact=True)
+    rendered_label = page.get_by_text(row_target.column, exact=True).filter(visible=True)
+    header_cells = page.locator("th:not([scope=row]), [role=columnheader]")
+    rendered_header = header_cells.and_(rendered_label).or_(header_cells.filter(has=rendered_label))
+    table = page.locator("table, [role=table], [role=grid], [role=treegrid]").filter(
+        has=header.or_(rendered_header),
+    )
+    table_count = await table.count()
+    if not table_count:
+        return await _record_detail_button(page, row_target, timeout)
+    if table_count != 1 or await table.and_(page.locator("table")).count() != 1:
+        return None
+    header = table.locator("th").and_(header).filter(visible=True)
+    if (
+        await header.count() != 1
+        or (await header.inner_text(timeout=timeout)).strip() != row_target.column
+        or await table.locator("[colspan]:not([colspan='1']), [rowspan]:not([rowspan='1'])").count()
+    ):
+        return None
+    column = await header.locator("xpath=preceding-sibling::*").count() + 1
+    column_cells = page.locator(f":is(td, th[scope=row]):nth-child({column})").filter(visible=True)
+    record_text = page.get_by_text(row_target.identifier, exact=True).filter(visible=True)
+    cell = column_cells.and_(record_text).or_(column_cells.filter(has=record_text))
+    row = table.get_by_role("row").filter(has=cell)
+    if (
+        await row.count() != 1
+        or await row.locator(cell).count() != 1
+        or (await row.locator(cell).inner_text(timeout=timeout)).strip() != row_target.identifier
+    ):
+        return None
+    return await _unique_record_button(page, row, row_target.button, timeout)
+
+
+async def _row_click_retry(page, button: Locator, row_target: RowClickTarget) -> tuple[str, bool]:
+    for selector in row_target.observed_selectors:
+        if await page.locator(selector).and_(button).count() == 1:
+            return f"已核实当前目标候选：{selector}", False
+    area = "后续工具栏" if row_target.scope == "toolbar" else "任务指定记录"
+    return f"请重新观察，并选择{area}的明确按钮。", True
+
+
 async def browser_click(
     page,
     selector: str | None = None,
     text: str | None = None,
     config: AgentConfig | None = None,
+    *,
+    row_click_target: RowClickTarget | None = None,
 ) -> ToolResult:
     """显式 selector 只匹配指定目标，纯文本候选共用一次点击预算。"""
     if not selector and not text:
@@ -484,7 +584,42 @@ async def browser_click(
     before_fp = await _compute_fingerprint(page, noise_selectors)
     started = monotonic()
     attempt_ms = timeout
-    if selector:
+    if row_click_target is not None:
+        area = "后续工具栏" if row_click_target.scope == "toolbar" else "任务指定记录"
+        bound_button = await _row_button_locator(page, row_click_target, timeout)
+        if bound_button is None:
+            return ToolResult(
+                success=False, page_changed=False, output=None,
+                error_msg=(
+                    "点击未执行：缺少唯一的后续工具栏或按钮。"
+                    if row_click_target.scope == "toolbar"
+                    else "点击未执行：缺少唯一的目标记录或行按钮。请先核对页面记录。"
+                ),
+            )
+        level, resolved_role, target = "role", "button", bound_button
+        if selector:
+            level, resolved_role, target = "css", None, page.locator(selector).and_(bound_button)
+            if await target.count() != 1:
+                hint, target_outside_observation = await _row_click_retry(page, bound_button, row_click_target)
+                return ToolResult(
+                    success=False, page_changed=False, output=None,
+                    error_msg=f"点击未执行：所选控件不属于{area}。{hint}",
+                    target_outside_observation=target_outside_observation,
+                )
+        else:
+            assert text is not None
+            candidate, failures = await _visible_click_target(page, text, timeout, started)
+            if candidate is None or not (
+                await bound_button.and_(candidate[2]).count() or await bound_button.filter(has=candidate[2]).count()
+            ):
+                hint, target_outside_observation = await _row_click_retry(page, bound_button, row_click_target)
+                failure = "；".join(failures) if candidate is None else f"文本定位未命中{area}"
+                return ToolResult(
+                    success=False, page_changed=False, output=None,
+                    error_msg=f"点击未执行：{failure}。{hint}",
+                    target_outside_observation=target_outside_observation,
+                )
+    elif selector:
         level, resolved_role, target = "css", None, page.locator(selector)
     else:
         assert text is not None
@@ -495,13 +630,13 @@ async def browser_click(
                 error_msg=f"点击失败（{'；'.join(failures)}）",
             )
         level, resolved_role, target = candidate
-        if timeout:
-            attempt_ms = timeout - int((monotonic() - started) * 1000)
-            if attempt_ms <= 0:
-                return ToolResult(
-                    success=False, page_changed=False, output=None,
-                    error_msg="点击失败（定位总时间已耗尽）",
-                )
+    if timeout and (not selector or row_click_target is not None):
+        attempt_ms = timeout - int((monotonic() - started) * 1000)
+        if attempt_ms <= 0:
+            return ToolResult(
+                success=False, page_changed=False, output=None,
+                error_msg="点击失败（定位总时间已耗尽）",
+            )
 
     try:
         await target.click(timeout=attempt_ms)

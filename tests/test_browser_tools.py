@@ -726,11 +726,14 @@ async def test_browser_click_falls_back_to_role_when_text_matches_hidden_element
     text_locator = MagicMock()
     text_locator.wait_for = AsyncMock(side_effect=PlaywrightTimeoutError("locator resolved to <span hidden>"))
     text_locator.click = AsyncMock()
+    text_locator.filter.return_value.count = AsyncMock(return_value=0)
     page.get_by_text.return_value = text_locator
 
     role_locator = MagicMock()
+    role_locator.filter.return_value = role_locator
     role_locator.wait_for = AsyncMock()
     role_locator.click = AsyncMock(return_value=None)
+    role_locator.or_.return_value.count = AsyncMock(return_value=1)
     page.get_by_role.return_value = role_locator
 
     result = await browser_click(page, text="提交")
@@ -752,6 +755,7 @@ async def test_browser_click_all_levels_fail_returns_failure():
     page.get_by_text.return_value = text_locator
 
     role_locator = MagicMock()
+    role_locator.filter.return_value = role_locator
     role_locator.wait_for = AsyncMock(side_effect=PlaywrightError("role 未命中"))
     page.get_by_role.return_value = role_locator
 
@@ -779,6 +783,7 @@ async def test_click_candidates_wait_concurrently_for_the_shared_budget():
     for locator in (page.get_by_text, page.get_by_role):
         locator.return_value.wait_for = AsyncMock(side_effect=never_visible)
         locator.return_value.click = AsyncMock()
+    page.get_by_role.return_value.filter.return_value = page.get_by_role.return_value
 
     result = await browser_click(page, text="提交", config=AgentConfig(browser_timeout=400))
 
@@ -793,7 +798,10 @@ async def test_click_does_not_dispatch_role_after_click_timeout(dispatched):
     page.wait_for_timeout = AsyncMock()
     text_target = page.get_by_text.return_value
     role_target = page.get_by_role.return_value
+    role_target.filter.return_value = role_target
     text_target.wait_for = role_target.wait_for = AsyncMock()
+    text_target.filter.return_value.count = AsyncMock(return_value=1)
+    role_target.or_.return_value.count = AsyncMock(return_value=0)
     role_target.click = AsyncMock()
     message = "locator resolved to button"
     if dispatched:
@@ -927,8 +935,11 @@ async def test_browser_click_selector_level_output_unchanged():
     text_locator = MagicMock()
     text_locator.wait_for = AsyncMock()
     text_locator.click = AsyncMock(return_value=None)
+    text_locator.filter.return_value.count = AsyncMock(return_value=1)
     page.get_by_text.return_value = text_locator
+    page.get_by_role.return_value.filter.return_value = page.get_by_role.return_value
     page.get_by_role.return_value.wait_for = AsyncMock(side_effect=PlaywrightTimeoutError("waiting for role"))
+    page.get_by_role.return_value.or_.return_value.count = AsyncMock(return_value=0)
 
     result = await browser_click(page, text="提交")
     assert result["success"] is True

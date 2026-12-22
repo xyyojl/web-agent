@@ -59,8 +59,7 @@ class Decider(Protocol):
 class SplitDecider:
     """拆分实现：Planner 与 ActionSelector 各一次调用。
 
-    默认路径，行为与引入本模块之前逐字一致；`tests/test_decider.py` 用请求负载的
-    字节比对守住这一点。
+    Planner 和 ActionSelector 共用原始任务。后者用任务核对计划中的目标和输出。
     """
 
     def __init__(self, config: AgentConfig) -> None:
@@ -71,7 +70,7 @@ class SplitDecider:
         self, task: str, obs: ObserveResult, history: list[dict],
     ) -> tuple[str, LLMAction]:
         plan = await self.planner.plan(task, obs, history)
-        action = await self.selector.select(plan, obs, history)
+        action = await self.selector.select(plan, obs, history, task=task)
         return plan, action
 
 

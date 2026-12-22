@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from typing import Literal, NotRequired, TypedDict
 
 
@@ -16,6 +17,15 @@ class Element(TypedDict):
     selector: str
     href:     str | None
     center_obscured: NotRequired[bool]
+
+
+@dataclass(frozen=True)
+class RowClickTarget:
+    column: str
+    identifier: str
+    button: str
+    observed_selectors: tuple[str, ...]
+    scope: Literal["record", "toolbar"] = "record"
 
 
 class ContentSafetySignal(TypedDict):
@@ -57,6 +67,7 @@ class ToolResult(TypedDict):
     page_changed: bool
     output:       str | None
     error_msg:    str | None
+    target_outside_observation: NotRequired[bool]
 
 
 class ConfirmedStepFact(TypedDict):

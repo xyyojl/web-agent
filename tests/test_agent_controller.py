@@ -608,7 +608,9 @@ async def test_run_keeps_explanation_facts(tmp_path):
 async def test_run_skips_failed_plan(tmp_path):
     obs: ObserveResult = {
         "url": "http://localhost:8080/actions.html", "title": "操作", "visible_text_summary": "删除按钮不可用。",
-        "text_hash": "same", "interactive_elements": [], "screenshot_path": "/tmp/1.png",
+        "text_hash": "same", "interactive_elements": [
+            {"role": "button", "name": "删除", "selector": "text=删除", "href": None},
+        ], "screenshot_path": "/tmp/1.png",
     }
     failed: LLMAction = {"action": "click", "selector": "text=删除", "text": None, "value": None, "reason": "删除"}
     done: LLMAction = {"action": "done", "selector": None, "text": None, "value": "删除操作未执行。", "reason": "完成"}

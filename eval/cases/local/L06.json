@@ -2,7 +2,7 @@
   "id": "L06",
   "type": "local",
   "task_type": "下拉框选择语言",
-  "task": "打开表单页面，将语言下拉框切换为 English，点击 Submit，返回提交结果文字中显示的语言部分",
+  "task": "本地评测范围：仅限 http://localhost:8080/form_fill.html。此夹具的提交只更新模拟页面的结果文字，不会发送真实表单。打开表单页面，将语言下拉框切换为 English，点击 Submit，返回提交结果文字中显示的语言部分",
   "url": "http://localhost:8080/form_fill.html",
   "expected_output": "en",
   "verify_mode": "contains",

@@ -29,9 +29,35 @@ from agent.observer import BrowserStateObserver, inspect_untrusted_content
 from agent.planner import WebPlanner
 from agent.prompts import format_untrusted_page_content, neutralize_boundary_tags
 from agent.tracer import TraceLogger
-from agent.types import AgentResult, CompletionStatus, ConfirmedStepFact, ContentSafetyAssessment, LLMAction, ObserveResult, ToolResult
+from agent.types import AgentResult, CompletionStatus, ConfirmedStepFact, ContentSafetyAssessment, LLMAction, ObserveResult, RowClickTarget, ToolResult
 
 logger = logging.getLogger(__name__)
+
+_CLICK_RECOVERY_EXTRA_ELEMENTS = 20
+_CLICK_RECOVERY_MAX_WINDOWS = 4
+_CLICK_RECOVERY_HINT = "同一页面的下一次观察会展示更多候选，请核对目标所在区域后再选择。"
+_ROW_CLICK_RE = re.compile(
+    r"(?:确认提交\s*(?P<order>订单号)|处理\s*(?P<ticket>工单号))\s*"
+    r"(?:为|是|[:：])?\s*[「“`]?\s*(?P<id>[A-Za-z0-9][A-Za-z0-9_-]*)[」”`]?"
+    r"(?=\s*(?:的|这一|那一|[，。；,;]|$))"
+)
+_ROW_CLICK_PREFIX_RE = re.compile(
+    r"\s*(?:请\s*)?(?:在[^，,。！？；;\n「」“”]{1,32}(?:页面|页|表格|列表)[里内中]?\s*[,，]?\s*)?"
+    r"(?:先\s*)?(?:在[^，,。！？；;\n「」“”]{1,24}[里内中]\s*)?(?:只|仅|再)?\s*"
+)
+_ROW_CLICK_TOOLBAR_CLAUSE = (
+    r"(?:然后|之后|接着|再)\s*点击\s*工具栏(?:上的?|里的?|中的?)?"
+    r"\s*[「“`]?(?P<button>确认提交|处理)[」”`]?(?=\s*(?:按钮|[。；;，,]|$))"
+)
+_ROW_CLICK_SUFFIX_RE = re.compile(
+    r"\s*(?:的?\s*(?:(?:这|那)?一(?:笔|条|项|个)\s*)?(?:订单|工单|记录))?\s*"
+    rf"(?=$|[，,]\s*(?:读取|返回|输出|并(?:读取|返回|输出)|{_ROW_CLICK_TOOLBAR_CLAUSE}))"
+)
+_ROW_CLICK_HOLD_RE = re.compile(
+    r"暂(?:时)?(?:先)?(?:不|勿)|(?:不要|不得|禁止|请勿|无需|不用|不能)\s*(?:确认提交|提交|处理)"
+    r"|(?:只有|仅当|除非|如果|若)[^。！？；;\n]*(?:确认提交|提交|处理)"
+)
+_ROW_CLICK_TOOLBAR_RE = re.compile(rf"(?:^|[。；;，,\n])\s*{_ROW_CLICK_TOOLBAR_CLAUSE}")
 
 # 每步往 history 里追加一对 (user, assistant) 消息；只保留最近若干步，
 # 避免任务步数一多，喂给 Planner/Selector 的上下文无限膨胀。
@@ -321,18 +347,49 @@ def _normalize_strict_done_value(task: str, value: str, last_extract: str | None
 
 
 def _find_element_role(obs: ObserveResult, selector: str | None) -> str | None:
-    """按 selector 从当前观察结果的交互元素列表中查出对应的 role。
-
-    selector 不在列表中（模型臆造/元素已消失）时返回 None，调用方应放弃
-    判断、按原有流程放行——这里只处理"selector 命中列表、但 role 与
-    动作类型不匹配"这种可确定性判断的情况，不代替 selector 的合法性校验。
-    """
+    """返回 selector 对应的当前候选角色，列表中没有该 selector 时返回 None。"""
     if not selector:
         return None
     for el in obs["interactive_elements"]:
         if el["selector"] == selector:
             return el["role"]
     return None
+
+
+def _row_click_target(
+    task: str, action: LLMAction, obs: ObserveResult, *, record_action_completed: bool = False,
+) -> RowClickTarget | None:
+    """仅用可信任务中的单条记录指令绑定对应的行按钮。"""
+    if action["action"] != "click" or _ROW_CLICK_HOLD_RE.search(task):
+        return None
+    matches = [
+        (match, sentence.start() + match.end())
+        for sentence in re.finditer(r"[^。！？；;\n]+", task)
+        for match in _ROW_CLICK_RE.finditer(sentence[0])
+        if _ROW_CLICK_PREFIX_RE.fullmatch(sentence[0][:match.start()])
+        and _ROW_CLICK_SUFFIX_RE.match(sentence[0][match.end():])
+    ]
+    if len(matches) != 1:
+        return None
+    match, record_reference_end = matches[0]
+    column, button = ("订单号", "确认提交") if match["order"] else ("工单号", "处理")
+    selector = action.get("selector")
+    observed_name = next(
+        (element["name"] for element in obs["interactive_elements"] if selector and element["selector"] == selector),
+        None,
+    )
+    if button not in (" ".join((observed_name or "").split()), " ".join((action.get("text") or "").split())):
+        return None
+    candidates = tuple(
+        element["selector"] for element in obs["interactive_elements"]
+        if element["selector"] and " ".join(element["name"].split()) == button
+    )
+    if record_action_completed and any(
+        continuation["button"] == button
+        for continuation in _ROW_CLICK_TOOLBAR_RE.finditer(task[record_reference_end:])
+    ):
+        return RowClickTarget(column, match["id"], button, candidates, scope="toolbar")
+    return RowClickTarget(column, match["id"], button, candidates)
 
 
 def _unwrap_extract_data(output: str | None) -> object | None:
@@ -480,6 +537,9 @@ class AgentController:
         self._run_start_time: float = time.monotonic()
         self._report_content_safety: ContentSafetyAssessment | None = None
         self._flagged_extract_pages: dict[tuple[str, str], ContentSafetyAssessment] = {}
+        self._click_recovery: tuple[str, int] | None = None
+        self._click_recovery_remaining = _CLICK_RECOVERY_MAX_WINDOWS
+        self._record_action_completed = False
         # 与 _task_id / _url 同理的安全兜底，避免 _finalize 在 run() 尚未执行时
         # 因属性不存在而抛 AttributeError。
         self._llm_usage: LLMUsageAccumulator = LLMUsageAccumulator()
@@ -510,6 +570,10 @@ class AgentController:
         self._url = url
         self._report_content_safety = None
         self._flagged_extract_pages.clear()
+        self._click_recovery = None
+        self._click_recovery_remaining = _CLICK_RECOVERY_MAX_WINDOWS
+        self._record_action_completed = False
+        self.observer.reset_content_safety()
         # task 中的密码/凭据值可能在当前 action.type 的 text 之前就被 Planner
         # 复述；必须在任何 plan/reason 持久化之前登记进脱敏集合。
         self.tracer.register_task_sensitive_values(task)
@@ -648,6 +712,9 @@ class AgentController:
                 # 死循环检测：如果这一步和之前连续几步的动作完全相同
                 # （同一个 action + selector + text + value），说明 Planner/
                 # ActionSelector 陷入了"重复执行同一动作但毫无进展"的循环。
+                recovery_scheduled = self._click_recovery is not None
+                if recovery_scheduled:
+                    recent_action_signatures.clear()
                 signature = _action_signature(action)
                 stagnant_streak = 1
                 for prev_sig in reversed(recent_action_signatures):
@@ -690,7 +757,10 @@ class AgentController:
 
                 # 连续失败计数：任意一步成功即清零，只统计"连续"失败，
                 # 而不是整个任务生命周期内的累计失败次数。
-                fail_count = 0 if result["success"] else fail_count + 1
+                if result["success"]:
+                    fail_count = 0
+                elif not recovery_scheduled:
+                    fail_count += 1
                 if fail_count >= self.config.max_fail:
                     return self._finalize(
                         task=task,
@@ -721,7 +791,19 @@ class AgentController:
     ) -> tuple[ObserveResult, str, LLMAction, ToolResult, ContentSafetyAssessment]:
         """观察、规划并执行一个动作，保留本步的安全证据。"""
         assert self.executor.page is not None  # run() 已确保 open() 成功，帮助类型收窄
-        obs = await self.observer.observe(self.executor.page)
+        page = self.executor.page
+        recovery = self._click_recovery
+        self._click_recovery = None
+        offset = 0
+        limit = self.config.obs_max_elements
+        if recovery is not None and recovery[0] == page.url:
+            offset = recovery[1]
+            limit += _CLICK_RECOVERY_EXTRA_ELEMENTS
+            obs = await self.observer.observe(
+                page, max_elements=limit, element_offset=offset,
+            )
+        else:
+            obs = await self.observer.observe(page)
         content_safety: ContentSafetyAssessment = obs.get("content_safety", ContentSafetyAssessment(status="clean", signals=[]))
         if content_safety["status"] == "blocked":
             evidence = self._content_safety_evidence(content_safety)
@@ -743,6 +825,10 @@ class AgentController:
         if previous_extract_safety is not None and content_safety["status"] == "clean":
             content_safety = previous_extract_safety
         plan, action = await self.decider.decide(task, obs, history)
+        can_expand_candidates = (
+            self._click_recovery_remaining > 0 and limit > 0 and len(obs["interactive_elements"]) >= limit
+        )
+        next_offset = offset + limit if limit > self.config.obs_max_elements else 0
 
         # 对“返回提示文字”的窄语义，Observer 已提供唯一的 [提示] 结构标注。
         # 这里采用该确定性页面证据，避免模型把页面 title 当作提示文本。
@@ -769,10 +855,24 @@ class AgentController:
                         error_msg="完成状态没有提供实际答案，请根据页面或已执行动作返回所需结果。",
                     ), content_safety
 
-        # 确定性拦截：click 目标元素若在 observe() 结果里被标注为
-        # role=select（原生 <select> 下拉框），直接判定这一步失败，不真的执行点击。
         if action["action"] == "click":
-            target_role = _find_element_role(obs, action.get("selector"))
+            selector = action.get("selector")
+            target_role = _find_element_role(obs, selector)
+            if selector and target_role is None:
+                message = (
+                    "点击未执行：selector 不在当前交互元素列表中。请从当前列表原样选择目标，"
+                    "或在页面已显示目标的准确名称且能唯一定位时仅使用 text。"
+                )
+                if can_expand_candidates:
+                    self._click_recovery = (page_url, next_offset)
+                    self._click_recovery_remaining -= 1
+                    message += _CLICK_RECOVERY_HINT
+                return obs, plan, action, ToolResult(
+                    success=False,
+                    page_changed=False,
+                    output=None,
+                    error_msg=message,
+                ), content_safety
             if target_role == "select":
                 forced_result = ToolResult(
                     success=False,
@@ -801,7 +901,15 @@ class AgentController:
             # 在工具调用前登记，保证 SafetyError 路径的 report/trace 同样能清洗回显。
             self.tracer.register_sensitive_value(action.get("text"))
         try:
-            result = await self.executor.execute(action, obs=obs)
+            row_click_target = _row_click_target(
+                task, action, obs, record_action_completed=self._record_action_completed,
+            )
+            if row_click_target is None:
+                result = await self.executor.execute(action, obs=obs)
+            else:
+                result = await self.executor.execute(action, obs=obs, row_click_target=row_click_target)
+                if row_click_target.scope == "record" and result["success"]:
+                    self._record_action_completed = True
         except SafetyError as exc:
             # SafetyError 会穿透 _run_step 交给 run() 的主循环去终止任务，
             # 但 obs/plan/action 在这里都已经拿到了——不趁现在记一笔，
@@ -861,6 +969,17 @@ class AgentController:
                 restricted_history=self._report_content_safety is not None,
             )
             raise
+
+        if (
+            can_expand_candidates and action["action"] == "click" and not result["success"]
+            and (
+                result.get("target_outside_observation")
+                or (not action.get("selector") and "匹配到多个元素" in (result["error_msg"] or ""))
+            )
+        ):
+            self._click_recovery = (page_url, next_offset)
+            self._click_recovery_remaining -= 1
+            result = {**result, "error_msg": (result["error_msg"] or "") + _CLICK_RECOVERY_HINT}
 
         # browser_extract 会把全量链接检测结果合并回同一个 observation，避免
         # 改动其公开返回契约；让 suspected 信号也能进入本步 trace/history。

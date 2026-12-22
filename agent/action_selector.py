@@ -20,7 +20,7 @@ from anthropic.types import (
 
 from agent.config import AgentConfig
 from agent.llm_client import LLMClient, LLMEmptyResponse, LLMOutputRetry
-from agent.prompts import SELECTOR_SYSTEM, SELECTOR_TOOLS, format_untrusted_page_content
+from agent.prompts import SELECTOR_SYSTEM, SELECTOR_TOOLS, format_prompt_json, format_untrusted_page_content
 from agent.types import ContentSafetyAssessment, LLMAction, ObserveResult
 from agent.vision import build_vision_user_content
 
@@ -164,6 +164,8 @@ class ActionSelector:
         plan: str,
         obs: ObserveResult,
         history: list[dict],
+        *,
+        task: str | None = None,
     ) -> LLMAction:
         """调用 LLM（Tool Calling 模式），返回一次结构化动作。
 
@@ -174,7 +176,12 @@ class ActionSelector:
         tool_use block、tool_use.name 不在合法工具集合内、input 字段
         缺失或取值非法。
         """
-        user_content = build_vision_user_content(obs, f"<trusted_planner_plan>{plan}</trusted_planner_plan>\n\n{_format_observation(obs)}")
+        sections = []
+        if task is not None:
+            sections.append(f'<trusted_user_task format="json">\n{format_prompt_json(task)}\n</trusted_user_task>')
+        sections.append(f'<trusted_planner_plan format="json">\n{format_prompt_json(plan)}\n</trusted_planner_plan>')
+        sections.append(_format_observation(obs))
+        user_content = build_vision_user_content(obs, "\n\n".join(sections))
         messages: list[MessageParam] = cast(
             "list[MessageParam]", [*history, {"role": "user", "content": user_content}]
         )

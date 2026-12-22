@@ -93,7 +93,7 @@ async def test_execute_click_dispatches_to_browser_click(tmp_path):
 
     assert result["success"] is True
     mock_click.assert_awaited_once_with(
-        executor.page, selector="#submit", text="提交", config=executor.config
+        executor.page, selector="#submit", text="提交", config=executor.config, row_click_target=None,
     )
 
 

@@ -23,7 +23,7 @@ from agent.config import AgentConfig
 from agent.exceptions import LLMError, SafetyError
 from agent.observer import BrowserStateObserver
 from agent.tracer import TraceLogger
-from agent.types import LLMAction, ObserveResult, ToolResult
+from agent.types import LLMAction, ObserveResult, RowClickTarget, ToolResult
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +71,7 @@ class PlaywrightExecutor:
         """
         self._extract_cache = ExtractCache()
         max_attempts = max(1, self.config.open_retry + 1)
+        self.observer.reset_content_safety()
         for attempt in range(max_attempts):
             will_retry = attempt + 1 < max_attempts
             try:
@@ -124,7 +125,8 @@ class PlaywrightExecutor:
             )
 
     async def execute(
-        self, action: LLMAction, obs: ObserveResult | None = None
+        self, action: LLMAction, obs: ObserveResult | None = None, *,
+        row_click_target: RowClickTarget | None = None,
     ) -> ToolResult:
         """按 action['action'] 分发到对应的 browser_tools 函数。
 
@@ -154,7 +156,7 @@ class PlaywrightExecutor:
             )
 
         try:
-            return await self._dispatch(action_name, action, obs)
+            return await self._dispatch(action_name, action, obs, row_click_target)
         except (SafetyError, LLMError):
             # 由控制器保留安全、请求和解析故障各自的终止身份。
             raise
@@ -169,6 +171,7 @@ class PlaywrightExecutor:
         action_name: str,
         action: LLMAction,
         obs: ObserveResult | None = None,
+        row_click_target: RowClickTarget | None = None,
     ) -> ToolResult:
         """真正的分发逻辑，拆成独立方法便于 execute() 统一做异常兜底。"""
         assert self.page is not None  # execute() 已确保非空，帮助类型检查器收窄
@@ -179,6 +182,7 @@ class PlaywrightExecutor:
                 selector=action.get("selector"),
                 text=action.get("text"),
                 config=self.config,
+                row_click_target=row_click_target,
             )
 
         if action_name == "type":

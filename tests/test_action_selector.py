@@ -252,7 +252,7 @@ async def test_selector_single_boundary_set():
 
     user_content = captured["messages"][-1]["content"]
     # 程序生成的边界标签各出现一次
-    assert user_content.count("<trusted_planner_plan>") == 1
+    assert user_content.count('<trusted_planner_plan format="json">') == 1
     assert user_content.count("</trusted_planner_plan>") == 1
     assert user_content.count('<untrusted_page_content format="json">') == 1
     assert user_content.count("</untrusted_page_content>") == 1

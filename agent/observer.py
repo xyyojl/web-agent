@@ -160,11 +160,16 @@ def inspect_untrusted_content(content: object, source: ContentSafetySource) -> C
 
 
 def merge_content_safety(*assessments: ContentSafetyAssessment) -> ContentSafetyAssessment:
-    signals = [signal for assessment in assessments for signal in assessment["signals"]]
+    distinct_signals = {
+        (signal["rule_id"], signal["source"], signal["content_sha256"]): signal
+        for assessment in assessments
+        for signal in assessment["signals"]
+    }
+    signals = list(distinct_signals.values())
     status: Literal["clean", "suspected", "blocked"]
     if any(assessment["status"] == "blocked" for assessment in assessments):
         status = "blocked"
-    elif signals:
+    elif signals or any(assessment["status"] == "suspected" for assessment in assessments):
         status = "suspected"
     else:
         status = "clean"
@@ -272,7 +277,7 @@ _EXTRACT_TEXT_JS = r"""
 # 提取交互元素：button > a > input > select 的优先级顺序，
 # 选择器绑定到具体元素，避免相同文本出现在不同类型元素时误匹配。
 _EXTRACT_ELEMENTS_JS = """
-(maxElements) => {
+({maxElements, offset}) => {
     const isVisible = (el) => {
         const rect = el.getBoundingClientRect();
         const style = window.getComputedStyle(el);
@@ -378,6 +383,7 @@ _EXTRACT_ELEMENTS_JS = """
 
     const seen = new Set();
     const results = [];
+    let skipped = 0;
     for (const group of groups) {
         for (const el of group) {
             if (results.length >= maxElements) break;
@@ -388,6 +394,10 @@ _EXTRACT_ELEMENTS_JS = """
             const dedupeKey = href !== null ? `${selector}::${href}` : selector;
             if (seen.has(dedupeKey)) continue;
             seen.add(dedupeKey);
+            if (skipped < offset) {
+                skipped += 1;
+                continue;
+            }
             results.push({
                 role: roleFor(el),
                 name: nameFor(el),
@@ -414,15 +424,21 @@ class BrowserStateObserver:
         # VISION-001：vision=True 时 observe() 额外采集一张 JPEG 截图并
         # base64 编码进 ObserveResult。默认 False，不改变现有纯文本观察行为
         self.vision = vision
+        self._restricted_page_states: dict[tuple[str, str], ContentSafetyAssessment] = {}
 
-    async def observe(self, page) -> ObserveResult:
+    def reset_content_safety(self) -> None:
+        self._restricted_page_states.clear()
+
+    async def observe(
+        self, page, *, max_elements: int | None = None, element_offset: int = 0,
+    ) -> ObserveResult:
         """采集当前页面状态，返回 ObserveResult。
 
         步骤：
         1. 等待页面网络空闲，降低动态渲染（React/Vue）读取半成品 DOM 的概率。
         2. 提取 url / title。
         3. JS 提取可见文本，Python 侧截断到 obs_text_limit 字符。
-        4. JS 提取交互元素，最多 obs_max_elements 条。
+        4. JS 提取交互元素，默认最多 obs_max_elements 条。
         5. 截图落盘到 tracer 分配的路径。
         """
         try:
@@ -466,11 +482,12 @@ class BrowserStateObserver:
         text_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
         visible_text_summary = self._truncate_text(raw_text, self.config.obs_text_limit)
 
+        element_limit = self.config.obs_max_elements if max_elements is None else max_elements
         raw_elements: list[dict] = await page.evaluate(
-            _EXTRACT_ELEMENTS_JS, self.config.obs_max_elements
+            _EXTRACT_ELEMENTS_JS, {"maxElements": element_limit, "offset": element_offset},
         )
         interactive_elements: list[Element] = []
-        for item in raw_elements[: self.config.obs_max_elements]:
+        for item in raw_elements[:element_limit]:
             element = Element(
                 role=item.get("role", ""),
                 name=item.get("name", ""),
@@ -487,6 +504,12 @@ class BrowserStateObserver:
             *(inspect_untrusted_content(item["name"], "interactive_element") for item in interactive_elements),
             *(inspect_untrusted_content(item["href"], "interactive_href") for item in interactive_elements if item.get("href")),
         )
+        page_state = (url, text_hash)
+        prior_safety = self._restricted_page_states.get(page_state)
+        if prior_safety is not None:
+            content_safety = merge_content_safety(prior_safety, content_safety)
+        if content_safety["status"] != "clean":
+            self._restricted_page_states[page_state] = content_safety
         screenshot_path = ""
         if content_safety["status"] == "clean":
             screenshot_path = self.tracer.next_screenshot_path()
