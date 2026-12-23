@@ -145,6 +145,7 @@ from agent.prompts import (
     JUDGE_SYSTEM,
 )
 from agent.privacy import redact_data
+from eval.resume import ResumeError, ResumeOptions, add_resume_arguments, resume_options, run_resumable
 
 logger = logging.getLogger(__name__)
 
@@ -1107,6 +1108,7 @@ async def main_async(
     experiment: str = _DEFAULT_EXPERIMENT,
     levels: list[str] | None = None,
     infra_state_dir: Path | None = None,
+    recovery: ResumeOptions | None = None,
 ) -> None:
     if artifact_dir:
         # 与 run_eval 同理：这场跑批要几个小时，目录被占的事必须现在就知道。
@@ -1154,6 +1156,19 @@ async def main_async(
 
     arms = _EXPERIMENTS[experiment]
     configs = {arm.label: _group_config(base_config, arm) for arm in arms}
+    if recovery is not None:
+        from eval.run_eval import _PUBLIC_REQUEST_MIN_INTERVAL, _check_robots_txt
+
+        if infra_state_dir is not None:
+            raise ResumeError("恢复入口已保存跨片故障计数，请省略 --infra-state-dir")
+        suites = {suite: [case for case in cases if case["type"] == suite] for suite in ("local", "public")}
+        return await run_resumable(
+            recovery, kind=experiment, suites=suites, configs=configs, run_count=run_count,
+            run_case=run_one_case, on_completion=_log_group_case_completion,
+            artifact_dir=artifact_dir, robots=_check_robots_txt,
+            public_interval=_PUBLIC_REQUEST_MIN_INTERVAL, trace_dir=base_config.trace_dir,
+            excluded=excluded_set, prefixes=_ABLATION_ABORT_PREFIXES,
+        )
     logger.info(
         "=== 开始消融 experiment=%s，两臂逐 case 配对交替；共 %d 个 case，每臂每 case 运行 %d 次 ===",
         experiment, len(cases), run_count,
@@ -1331,7 +1346,9 @@ def main() -> None:
         ),
     )
     parser.add_argument("--infra-state-dir", type=Path, help="跨分片保留连续浏览器故障状态，两臂共享")
+    add_resume_arguments(parser)
     args = parser.parse_args()
+    recovery = resume_options(parser, args)
 
     # 解析 exclude-from-avg
     if args.exclude_from_avg is not None:
@@ -1343,16 +1360,21 @@ def main() -> None:
         logger.error("--run-count 必须 >= 1")
         sys.exit(1)
 
-    asyncio.run(main_async(
-        args.suite,
-        args.cases,
-        artifact_dir=args.artifact_dir,
-        run_count=args.run_count,
-        exclude_from_avg=exclude_from_avg,
-        experiment=args.experiment,
-        levels=[lv.strip() for lv in args.level.split(",") if lv.strip()] if args.level else None,
-        **({"infra_state_dir": args.infra_state_dir} if args.infra_state_dir else {}),
-    ))
+    try:
+        asyncio.run(main_async(
+            args.suite,
+            args.cases,
+            artifact_dir=args.artifact_dir,
+            run_count=args.run_count,
+            exclude_from_avg=exclude_from_avg,
+            experiment=args.experiment,
+            levels=[lv.strip() for lv in args.level.split(",") if lv.strip()] if args.level else None,
+            **({"infra_state_dir": args.infra_state_dir} if args.infra_state_dir else {}),
+            **({"recovery": recovery} if recovery else {}),
+        ))
+    except ResumeError as exc:
+        logger.error("%s", exc)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

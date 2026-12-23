@@ -100,7 +100,10 @@ def _response_error(status: int | None, payload: object) -> None:
     error = payload.get("error", payload) if isinstance(payload, dict) else {}
     code = error.get("code") if isinstance(error, dict) else None
     if code == "subscription_sharing_usage_limit_exceeded":
-        raise LLMProviderStopped(f"ChatGPT 套餐额度已达到限制。用量和额度设置：{USAGE_URL}")
+        raise LLMProviderStopped(
+            f"ChatGPT 套餐额度已达到限制。用量和额度设置：{USAGE_URL}",
+            reason="quota_exhausted",
+        )
     if code == "subscription_sharing_usage_unavailable":
         raise LLMProviderRequestError("暂时无法查询 ChatGPT 套餐用量")
     if status == 408:

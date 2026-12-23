@@ -5,7 +5,7 @@
 直接读取字段做分支处理或写入 trace 日志，而不必解析异常文本。
 """
 
-from typing import Any
+from typing import Any, Literal
 
 
 class WebAgentError(Exception):
@@ -133,8 +133,9 @@ class LLMError(WebAgentError):
 class LLMProviderStopped(LLMError):
     """配置、授权或套餐额度需要用户处理，立即停止当前运行。"""
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, reason: Literal["provider_stopped", "quota_exhausted"] = "provider_stopped") -> None:
         super().__init__(message, stage="request")
+        self.reason = reason
 
 
 class EvalError(WebAgentError):

@@ -16,7 +16,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable
+from asyncio import CancelledError
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -412,9 +413,13 @@ _INFRA_FAILURE_ABORT_THRESHOLD = 3
 class EvalAborted(Exception):
     """跑批因连续基础设施故障中止，调用方应放弃本次结果并以非零状态退出。"""
 
-    def __init__(self, message: str, *, interrupted_outcome: CaseOutcome | None = None) -> None:
+    def __init__(
+        self, message: str, *, interrupted_outcome: CaseOutcome | None = None,
+        reason: str = "state_error",
+    ) -> None:
         super().__init__(message)
         self.interrupted_outcome = interrupted_outcome
+        self.reason = reason
 
 
 class InfraFailureStreak:
@@ -528,7 +533,10 @@ class InfraFailureStreak:
     def _raise_if_stopped(self) -> None:
         if self.count >= self.limit:
             detail = "：" + "、".join(self._reasons) if self._reasons else ""
-            raise EvalAborted(f"连续 {self.count} 条 case 因基础设施故障失败，已中止本次跑批{detail}")
+            raise EvalAborted(
+                f"连续 {self.count} 条 case 因基础设施故障失败，已中止本次跑批{detail}",
+                reason="environment_degraded",
+            )
 
     def _failure_prefix(self, outcome: CaseOutcome) -> str | None:
         if outcome.succeeded:
@@ -647,7 +655,12 @@ def _load_step_records(trace_dir: str) -> list[dict]:
     return records
 
 
-async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
+async def run_one_case(
+    case: EvalCase, config: AgentConfig, *,
+    checkpoint_agent: Callable[[CaseOutcome], None] | None = None,
+    resume_verification: CaseOutcome | None = None,
+    checkpoint_interruption: Callable[[CaseOutcome], None] | None = None,
+) -> CaseOutcome:
     """独立执行一个 case：AgentController.run() -> Verifier.verify()。
 
     这里的 try/except 是"单个 case 崩溃不影响后续"的最后一道防线——
@@ -655,28 +668,39 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
     异常转换成 AgentResult 返回，但这一层仍要防住任何没被下层兜住的
     意外情况（比如 case 文件字段缺失导致的 KeyError）。
     """
-    outcome = CaseOutcome(
+    outcome = resume_verification or CaseOutcome(
         case=case, agent_request_usage=summarize_requests([]), judge_request_usage=summarize_requests([]),
     )
     case_id = case.get("id", "?")
     controller: AgentController | None = None
     phase = "agent"
+    interrupted = False
     try:
-        controller = AgentController(config)
-        assert controller is not None
-        # 用局部变量承接返回值：controller.run() 的返回类型是不带 Optional 的
-        # AgentResult，局部变量的类型窄化比 outcome.agent_result 这种实例
-        # 属性更可靠，后面几行都基于这个局部变量，不再重复读取实例属性。
-        agent_result = await controller.run(case["task"], case["url"], task_id=case.get("id"))
-        outcome.agent_result = agent_result
-        outcome.step_records = _load_step_records(agent_result["trace_dir"])
+        if resume_verification is None:
+            controller = AgentController(config)
+            agent_result = await controller.run(case["task"], case["url"], task_id=case.get("id"))
+            outcome.agent_result = agent_result
+            outcome.step_records = _load_step_records(agent_result["trace_dir"])
+            if checkpoint_agent is not None:
+                phase = "checkpoint"
+                outcome.agent_request_usage = controller.request_usage
+                outcome.sensitive_values.update(controller.tracer.registered_sensitive_values)
+                checkpoint_agent(outcome)
+            tracer = controller.tracer
+        else:
+            from agent.tracer import TraceLogger
+
+            agent_result = outcome.agent_result
+            assert agent_result is not None
+            tracer = TraceLogger(base_dir=config.trace_dir)
+            tracer.register_task_sensitive_values(case["task"])
 
         phase = "judge"
         verifier = Verifier(config)
         # 第二个、与 controller.run() 互不重叠的采集区间（那个已在它自己的
         # finally 里关闭），使 agent 成本与评测开销在源头就分开。
         with collect_llm_usage(
-            controller.tracer.run_id, phase="judge", sink=controller.tracer.record_request_event,
+            tracer.run_id, phase="judge", sink=tracer.record_request_event,
         ) as verify_usage:
             try:
                 judge_without_output = (
@@ -696,8 +720,14 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
         raise EvalAborted(
             f"{label} 阶段停止：{exc.message}{evidence}",
             interrupted_outcome=outcome,
+            reason=exc.reason,
         ) from None
+    except (CancelledError, KeyboardInterrupt):
+        interrupted = True
+        raise
     except Exception as exc:  # 调用方批量任务的最后一道兜底，不能让它向上传播
+        if phase == "checkpoint":
+            raise
         # crash_reason 仍需在内存中保留，交给后续统一脱敏边界处理；但日志
         # 不能写入异常消息或 traceback，因为两者都可能携带 browser_type 输入。
         logger.error("case %s 执行时发生未预期异常: %s", case_id, type(exc).__name__)
@@ -710,6 +740,8 @@ async def run_one_case(case: EvalCase, config: AgentConfig) -> CaseOutcome:
         if controller is not None:
             outcome.agent_request_usage = controller.request_usage
             outcome.sensitive_values.update(controller.tracer.registered_sensitive_values)
+        if interrupted and checkpoint_interruption is not None:
+            checkpoint_interruption(outcome)
     return outcome
 
 
@@ -890,8 +922,9 @@ def aggregate_attempt_cost(records: list[dict]) -> dict:
         unknown_runs = 0
         for record in records:
             usage = record.get(f"{phase}_request_usage")
-            if usage is None:
+            if usage is None or record.get(f"{phase}_usage_incomplete"):
                 unknown_runs += 1
+            if usage is None:
                 continue
             for key, value in usage.items():
                 if key == "tokens":

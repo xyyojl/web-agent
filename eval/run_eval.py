@@ -68,6 +68,7 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     select_cases,
     write_artifact,
 )
+from eval.resume import ResumeError, ResumeOptions, add_resume_arguments, resume_options, run_resumable
 
 logger = logging.getLogger(__name__)
 
@@ -289,6 +290,7 @@ async def main_async(
     levels: list[str] | None = None,
     run_count: int = 1,
     infra_state_dir: Path | None = None,
+    recovery: ResumeOptions | None = None,
 ) -> None:
     """跑一次批量评测。
 
@@ -312,6 +314,18 @@ async def main_async(
             sys.exit(1)
     git_info = _get_git_info() if artifact_dir else None
     config = AgentConfig.from_env()
+    if recovery is not None:
+        if archive_case_ids or infra_state_dir:
+            raise ResumeError("恢复归档保留私有轨迹引用，请省略 --archive-case-traces 和 --infra-state-dir")
+        cases = select_cases(suite_arg, _parse_case_ids(case_arg), levels)
+        suites = {suite: [case for case in cases if case["type"] == suite]
+                  for suite in resolve_suites(suite_arg)}
+        return await run_resumable(
+            recovery, kind="eval", suites=suites, configs={"default": config}, run_count=run_count,
+            run_case=run_one_case, on_completion=lambda _arm, outcome: _log_case_completion(outcome),
+            artifact_dir=artifact_dir, robots=_check_robots_txt,
+            public_interval=_PUBLIC_REQUEST_MIN_INTERVAL, trace_dir=config.trace_dir,
+        )
 
     all_outcomes: dict[str, list[CaseOutcome]] = {}
     suite_metrics: dict[str, dict[str, str]] = {}
@@ -445,7 +459,9 @@ def main() -> None:
         help="逗号分隔的 case ID 列表，归档指定 case 的 trace（仅在 --artifact-dir 有效时生效）",
     )
     parser.add_argument("--infra-state-dir", type=Path, help="跨分片保留连续故障状态，每个实验版本使用独立目录")
+    add_resume_arguments(parser)
     args = parser.parse_args()
+    recovery = resume_options(parser, args)
 
     if args.run_count < 1:
         parser.error(f"--run-count 必须 >= 1，收到: {args.run_count}")
@@ -472,15 +488,20 @@ def main() -> None:
             logger.warning("--archive-case-traces 仅在指定 --artifact-dir 时有效，已忽略")
             archive_case_ids = None
 
-    asyncio.run(main_async(
-        args.suite,
-        case_arg,
-        artifact_dir=args.artifact_dir,
-        archive_case_ids=archive_case_ids,
-        levels=levels,
-        run_count=args.run_count,
-        **({"infra_state_dir": args.infra_state_dir} if args.infra_state_dir else {}),
-    ))
+    try:
+        asyncio.run(main_async(
+            args.suite,
+            case_arg,
+            artifact_dir=args.artifact_dir,
+            archive_case_ids=archive_case_ids,
+            levels=levels,
+            run_count=args.run_count,
+            **({"infra_state_dir": args.infra_state_dir} if args.infra_state_dir else {}),
+            **({"recovery": recovery} if recovery else {}),
+        ))
+    except ResumeError as exc:
+        logger.error("%s", exc)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

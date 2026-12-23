@@ -75,6 +75,24 @@ uv run python eval/run_ablation.py --suite local --experiment planning --level L
 
 顺序分片可传入 `--infra-state-dir /私有路径/实验标识`，状态目录放在 `--artifact-dir` 之外。普通评测为每个实验版本使用独立目录，每个 suite 单独计数。消融的两臂共用同一实验目录和同一计数，仅累计 `open_failed:`。达到阈值后封存状态目录。该选项保存停机计数和已处理执行标识，分片槽位、配对顺序和已归档结果仍由实验清单管理。
 
+### 跨窗保存与恢复
+
+先按本窗口剩余额度决定能覆盖几道题或几对消融。下面用 Planner 举例。两次执行使用同一实验标识、私有状态目录、`WEBAGENT_TRACE_DIR`、模型配置、用例和轮数。首次只派发一个完整配对。恢复会跳过已结算的对，遇到中断留下的半对会按原顺序重跑。
+
+```bash
+uv run python eval/run_ablation.py --suite local --experiment planning --cases L17,L18 --run-count 2 \
+  --resume-dir "$state_dir" --experiment-id planner-local --window window-01 --max-units 1
+uv run python eval/run_ablation.py --suite local --experiment planning --cases L17,L18 --run-count 2 \
+  --resume-dir "$state_dir" --experiment-id planner-local --window window-02 \
+  --artifact-dir "$output_dir/ablation-20261223-planning"
+```
+
+普通评测使用 `eval/run_eval.py` 和相同的恢复参数。能从已脱敏的报告验证原始 Agent 输出时，只恢复对应的确定性判题或 Judge。其余情况重新派发整题。`--slice START:STOP` 选择冻结清单中从零开始的连续单元，保留全局轮号和首臂顺序。`--pause-file` 在下一完整单元前检查。`--window-reset-at` 接受带时区的时间。公网用例在同域等待和 robots.txt 检查完成后开始计时，执行阶段跨过边界时单列无法精确拆分的开销。额度查询及下一窗口预算由操作者提供。
+
+状态目录和原始轨迹留在私有位置。正式批从干净 checkout 建立清单，跨窗使用同一提交和锁定环境。恢复归档写出 `manifest.json` 与 `results.json`，其中 `resume_format_version` 区分该格式。报告同时保留入选槽位和实际尝试。`--report-only` 只结算现有状态，可配合新的 `--artifact-dir` 写出部分或完整报告。`--import-state` 可重复导入同清单的状态目录，共用该实验的私有轨迹根目录。环境降级可用 `--seal` 封存，服务恢复后另建实验。
+
+恢复归档的 `not_dispatched_slots` 单列被 robots.txt 禁止的槽位。这些槽位已结算跳过，排除在实际启动、成绩和完整消融对之外。稳定通过率沿用计分轮口径，另报完成所有计划轮数的用例数。逐次派发记录包含由快照或请求日志恢复的用量，用于复算窗口开销。只有请求日志前缀时，保留已知用量并把对应阶段计入 `unknown_runs`。
+
 ### 历史耗时
 
 | 跑批 | 运行数 | agent 自身耗时 | 墙钟 | 均值 |

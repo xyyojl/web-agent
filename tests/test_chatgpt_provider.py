@@ -1371,3 +1371,51 @@ async def test_step2_rejects_state_inside_artifact_before_dispatch(monkeypatch, 
     assert stopped.value.code == 1
     run.assert_not_awaited()
     assert not list(artifact.iterdir())
+
+
+async def test_resume_l05_reuses_fixed_agent_response_after_judge_quota(monkeypatch, tmp_path):
+    from eval.resume import ResumeOptions
+
+    _configure_eval(monkeypatch, tmp_path)
+    monkeypatch.setenv("WEBAGENT_PLANNING_MODE", "merged")
+    monkeypatch.setenv("WEBAGENT_LLM_RETRY", "2")
+    monkeypatch.setattr("agent.llm_client.asyncio.sleep", AsyncMock())
+
+    answer = "张三，上海，zh"
+    actions = _sse("response.completed", {"usage": {"output_tokens": 11}, "output": [{
+        "type": "function_call", "name": "done", "arguments": json.dumps({
+            "plan": "确认结果", "reason": "收到回执", "value": answer,
+        }),
+    }]})
+    quota = _sse("response.failed", {
+        "error": {"code": "subscription_sharing_usage_limit_exceeded"},
+        "usage": {"output_tokens": 13},
+    })
+    verdict = _sse("response.completed", {"usage": {"output_tokens": 7}, "output": [{
+        "type": "message", "content": [{"type": "output_text",
+                                      "text": '{"success":true,"reason":"correct","confidence":1}'}],
+    }]})
+    script = iter([
+        ("agent", actions), ("judge", httpx.Response(429, json={"error": {}})), ("judge", quota),
+        ("judge", verdict),
+    ])
+    bodies = []
+
+    def model(request):
+        body = json.loads(request.content)
+        expected, response = next(script)
+        assert ("agent" if body.get("tools") else "judge") == expected
+        bodies.append(body)
+        return response
+
+    _mock_responses(monkeypatch, model)
+    first = await run_eval.main_async("local", "L05", recovery=ResumeOptions(tmp_path / "state", "l05", "before"))
+    assert first["stop_reason"] == "quota_exhausted" and first["selected_slots"] == 0
+    final = await run_eval.main_async("local", "L05", recovery=ResumeOptions(tmp_path / "state", "l05", "after"))
+    assert final["selected_slots"] == 1 and final["cases"][0]["succeeded"]
+    assert len(bodies) == 4 and bodies[1] == bodies[2] == bodies[3]
+    costs = final["all_attempt_cost"]
+    assert costs["agent"]["attempts"] == 1 and costs["judge"]["attempts"] == 3
+    assert costs["agent"]["tokens"]["output_tokens"]["known_total"] == 11
+    assert costs["judge"]["tokens"]["output_tokens"]["known_total"] == 20
+    assert len(list((tmp_path / "traces").rglob("report.json"))) == 1
