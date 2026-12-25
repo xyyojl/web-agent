@@ -40,11 +40,13 @@ uv run python main.py \
 
 ## 评测结果
 
-<img src="eval/assets/level_curve.svg" width="720" alt="2026-09-08 本地任务分层成功率：L1 97%，L2 81%，L3 71%">
+<img src="eval/assets/level_curve.svg" width="720" alt="2026-12-24 本地任务分层成功率：L1 30/30，L2 33/33，L3 48/48">
 
-2026-09-08 的评测使用 `sensenova-6.8-flash-lite`。图中 37 条本地用例按障碍反馈和任务所需的判断类型分级，各运行 3 轮。排除基础设施故障后，L1、L2、L3 的成功率分别为 97%、81%、71%。[汇总报告](eval/artifacts/eval-20260908/summary.md) · [运行溯源](eval/artifacts/eval-20260908/provenance.json)
+2026-12-24 的评测使用 `sensenova-6.9-flash`。45 个用例各运行三轮，**本地 120/120、公网 15/15 通过**。图中 37 条本地业务用例按难度分级，安全用例和公网用例单独统计。公网成绩对应运行时的网页内容。 [汇总报告](eval/artifacts/eval-20261224/summary.md) · [运行溯源](eval/artifacts/eval-20261224/manifest.json)
 
-- 查看[评测分析与失败复盘](eval/benchmark.md)，以及 [Planner 消融报告](eval/ablation_report_planning.md)和[视觉消融报告](eval/ablation_report_vision.md)。
+- **Planner 消融**：81 个业务对中，split 胜 1 对、平 80 对；merged 的 Agent 请求为 338 次，split 为 615 次。 [Planner 正式报告](eval/artifacts/ablation-20261225-planning/summary.md)
+- **Vision 消融**：81 个业务对均为两臂通过。DOM+Vision 有 579 次带图请求收到 HTTP 200。 [Vision 正式报告](eval/artifacts/ablation-20261225-vision/summary.md)
+- 端到端成绩、消融口径和历史失败案例见[评测分析与失败复盘](eval/benchmark.md)。
 - 从一条本地用例开始验证评测流程。[单用例评测](eval/runbook.md#单用例评测) · [全量评测与归档](eval/runbook.md)
 
 ## 架构与开发

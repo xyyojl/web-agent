@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 
 from agent.config import AgentConfig
+from eval.render_chart import _load_artifact, compute_level_series
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -33,7 +34,7 @@ def test_readme_links_one_evaluation_artifact_and_distinguishes_models():
     readme = _README.read_text(encoding="utf-8")
     report_link = re.search(r"\[汇总报告\]\((eval/artifacts/eval-\d{8})/summary\.md\)", readme)
     provenance_link = re.search(
-        r"\[运行溯源\]\((eval/artifacts/eval-\d{8})/provenance\.json\)", readme
+        r"\[运行溯源\]\((eval/artifacts/eval-\d{8})/(provenance|manifest)\.json\)", readme
     )
     chart_link = re.search(r'<img\s+src="(eval/assets/level_curve\.svg)"', readme)
     assert report_link is not None, "README 缺少评测汇总报告链接"
@@ -47,11 +48,16 @@ def test_readme_links_one_evaluation_artifact_and_distinguishes_models():
 
     artifact = _ROOT / provenance_link.group(1)
     assert (artifact / "summary.md").is_file()
-    provenance = json.loads((artifact / "provenance.json").read_text(encoding="utf-8"))
-    eval_date = provenance["generated_at"].split("T", 1)[0]
+    results = json.loads((artifact / "results.json").read_text(encoding="utf-8"))
+    assert provenance_link.group(2) == ("manifest" if "resume_format_version" in results else "provenance")
+    outcomes, provenance = _load_artifact(str(artifact))
+    date = artifact.name.removeprefix("eval-")
+    eval_date = f"{date[:4]}-{date[4:6]}-{date[6:]}"
 
     assert f"默认模型为 `{AgentConfig().model}`" in readme
     assert f"{eval_date} 的评测使用 `{provenance['model']}`" in readme
+    alt = "，".join(f"{row['level']} {row['success']}/{row['total']}" for row in compute_level_series(outcomes))
+    assert f'alt="{eval_date} 本地任务分层成功率：{alt}"' in readme
 
 
 _CASE_SCHEMA = _ROOT / "eval" / "cases" / "case_schema.md"

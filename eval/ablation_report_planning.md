@@ -1,5 +1,7 @@
 # 消融实验报告 — 拆分两次调用 vs 合并一次调用
 
+本文记录 2026-09-09 的历史实验。2026-12-25 正式批次已完成 87 对。 [正式报告](artifacts/ablation-20261225-planning/summary.md) · [三项正式实验结论](benchmark.md#2026-12-24-至-12-25-正式实验)
+
 > **可复核性声明**：本报告的数值均由 [eval/artifacts/ablation-20260909-planning/ablation_results.json](artifacts/ablation-20260909-planning/ablation_results.json) 中 `groups.<group>.cases[].runs[]` 原始记录重新计算；每条 run 都包含 `success` / `steps` / `step_success_count` / `step_total` / `is_infra_error` / `llm_usage`，group 指标不依赖原始 trace。本文出现的显著性检验为双侧 Fisher 精确检验，输入即上述计数。正文里唯一取自跑批日志的是「合并臂 23 次 `tool_use` 解析失败」那一句，已就地标明它不可从 artifact 复核、也不进任何指标。
 
 ## Artifact 信息

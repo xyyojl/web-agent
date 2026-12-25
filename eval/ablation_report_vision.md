@@ -1,5 +1,7 @@
 # 消融实验报告 — DOM-only vs DOM+Vision
 
+本文记录 2026-09-11 的历史实验。2026-12-25 正式批次的 81 个业务对均为两臂通过。 [正式报告](artifacts/ablation-20261225-vision/summary.md) · [三项正式实验结论](benchmark.md#2026-12-24-至-12-25-正式实验)
+
 > **可复核性声明**：本文所有聚合数值均来自 [ablation_results.json](artifacts/ablation-20260911-vision/ablation_results.json) 的 `groups.<group>.cases[].runs[]`。每条运行均保留成功状态、步骤、基础设施错误标记、token 用量与 trace 路径；正文不以临时日志作为指标来源。
 
 ## 摘要
