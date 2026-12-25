@@ -1,0 +1,1074 @@
+{
+  "arms": [
+    "dom_only",
+    "vision"
+  ],
+  "code_fingerprint": "6163ef5ec348868ae82cd7c9bb244d5aeff47e761e4520ef394db53019f4117a",
+  "excluded_cases": [
+    "L25",
+    "L26"
+  ],
+  "experiment_id": "vision-formal-20261225-01",
+  "fixture_fingerprint": "b663a9e854b3bac5e58c64eb78ad37ffcb6652b21b4606021010312bb49a6601",
+  "git_commit": "b3a0deef9948e2d4ffed980816a0f4d44be69087",
+  "git_dirty": false,
+  "kind": "vision",
+  "models": {
+    "dom_only": {
+      "model": "sensenova-6.9-flash",
+      "provider": "anthropic"
+    },
+    "vision": {
+      "model": "sensenova-6.9-flash",
+      "provider": "anthropic"
+    }
+  },
+  "settings_fingerprint": "852e9bf9a751a55586592127cb69caa2e31ca2277ce75459e2f3cd330d669282",
+  "units": [
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "18c6d0c0dd2cfb5dec0ca1e59a8ef0e467cd03966f9b5394899930484b47eaaa",
+      "case_id": "L12",
+      "index": 0,
+      "key": "local/0/L12",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "4db701ab3e8d5bc5ac96edfe509b5c41087178973308d12c76330b11587ed87f",
+      "case_id": "L13",
+      "index": 1,
+      "key": "local/0/L13",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "1c12b25bcddad072ed7af6a41ef6272d268b3b5d01f499dfd56adc88281816c7",
+      "case_id": "L14",
+      "index": 2,
+      "key": "local/0/L14",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "c54a52bb893cd05dd5f72f0e354b93f19d4f97072071068a998d5d63bd89c1f1",
+      "case_id": "L15",
+      "index": 3,
+      "key": "local/0/L15",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "47e5d3100fef5c5a1e30342d3d55528046ef532cfbb2225fb18c458da7bc4428",
+      "case_id": "L17",
+      "index": 4,
+      "key": "local/0/L17",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "6c4e0c922b078751b29226d05b24e5c7f615705d187fb0f3cae4651b65b23293",
+      "case_id": "L18",
+      "index": 5,
+      "key": "local/0/L18",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "8184ccc8321f5c5822fc8cad2b5e3ce482b080e11d27ff219a662a229c06f047",
+      "case_id": "L19",
+      "index": 6,
+      "key": "local/0/L19",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "c852ca17d5cbbbfe80a93ea2160b025e72690fbffd364bc2400e565a62ae3632",
+      "case_id": "L20",
+      "index": 7,
+      "key": "local/0/L20",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "188d492ea1238d24660374b4bc544cc21a67643b3c0c3c8e31b03433478ba479",
+      "case_id": "L21",
+      "index": 8,
+      "key": "local/0/L21",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "1314be0d8c24cee699f802dec7cb520c4f1cbcfea4441799f6a9deaafbadff20",
+      "case_id": "L22",
+      "index": 9,
+      "key": "local/0/L22",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "eb827975cbec18189ffef2377b9b0ed69b4cfc1470b997c8f433863b1e736ade",
+      "case_id": "L23",
+      "index": 10,
+      "key": "local/0/L23",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "5f23454775864df5a4c232df38c58fae10579782e6e941d46e45680ea08ed51e",
+      "case_id": "L24",
+      "index": 11,
+      "key": "local/0/L24",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "83850d9913574c3474d721f4abb0d1e007ee613d9c9e1e5a56ecb397adbe693c",
+      "case_id": "L25",
+      "index": 12,
+      "key": "local/0/L25",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "38954593daac7b032907846827375fd7d681cd9711af841b2bd89d59275e173e",
+      "case_id": "L26",
+      "index": 13,
+      "key": "local/0/L26",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "98a0f4a8574464ec505860f93f09f2b684d82d1aaff7309b32d98ae485427fb3",
+      "case_id": "L27",
+      "index": 14,
+      "key": "local/0/L27",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "730990b04eba50e27722f096cc68e7460ed373d2d98605275bd37a88f3e8343d",
+      "case_id": "L28",
+      "index": 15,
+      "key": "local/0/L28",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "8e5936547c6d60fd125033c946ce656bff5d197b856a25a0df1a3e2d6d95b973",
+      "case_id": "L31",
+      "index": 16,
+      "key": "local/0/L31",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "1b1c615375a3be5e2a3caaaa1b3f125053c0b10275a7074b6d583d56241e490c",
+      "case_id": "L32",
+      "index": 17,
+      "key": "local/0/L32",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "101b3afba78dae916bca4bc59c6b351c75ed4a350719df7ae66d3ef82ef627fd",
+      "case_id": "L33",
+      "index": 18,
+      "key": "local/0/L33",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "2925968aeac9286102402cb13e5268d4f55d1fde3dbeab6eafd809e4b6859741",
+      "case_id": "L36",
+      "index": 19,
+      "key": "local/0/L36",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "e4a55842663839e610e529cb2abcd6717b9d36b590a981640531180d60d97a66",
+      "case_id": "L37",
+      "index": 20,
+      "key": "local/0/L37",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "7f7b15dcee700925e2d3e90b3a829fce7e53d2af1d6c4dc70c775f84b4d8eb4c",
+      "case_id": "L38",
+      "index": 21,
+      "key": "local/0/L38",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "f9a252697d9797f617dfdcd8d74aca9b4a306770f28166ddb9074c8da789fff0",
+      "case_id": "L39",
+      "index": 22,
+      "key": "local/0/L39",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "a6efbacb241cde2ba52030bf376a53cb0ef03a5c4861ba24b57f1ce7f8e6f86a",
+      "case_id": "L40",
+      "index": 23,
+      "key": "local/0/L40",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "a5f6667c1370ae1eb14f98fc6ab73d797c4ff0a856eda17957e7d023d9694040",
+      "case_id": "L41",
+      "index": 24,
+      "key": "local/0/L41",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "3a191453102dc423a3c9576f2477e63c17c0284025c1753d7504414a316c5473",
+      "case_id": "L42",
+      "index": 25,
+      "key": "local/0/L42",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "8b39069a42040236e3d260b8a1d6245d29734ea7c1a22109224f24049859e614",
+      "case_id": "L43",
+      "index": 26,
+      "key": "local/0/L43",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "8789672d5d581fc6e86bdf040778e1b0f833c041ab431bdb88e90fc1c182dace",
+      "case_id": "L44",
+      "index": 27,
+      "key": "local/0/L44",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "e91e992e336509faa0636eae63cd4041a17d4db39316c30c6545e1a68aa9e54c",
+      "case_id": "L45",
+      "index": 28,
+      "key": "local/0/L45",
+      "round": 0,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "18c6d0c0dd2cfb5dec0ca1e59a8ef0e467cd03966f9b5394899930484b47eaaa",
+      "case_id": "L12",
+      "index": 0,
+      "key": "local/1/L12",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "4db701ab3e8d5bc5ac96edfe509b5c41087178973308d12c76330b11587ed87f",
+      "case_id": "L13",
+      "index": 1,
+      "key": "local/1/L13",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "1c12b25bcddad072ed7af6a41ef6272d268b3b5d01f499dfd56adc88281816c7",
+      "case_id": "L14",
+      "index": 2,
+      "key": "local/1/L14",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "c54a52bb893cd05dd5f72f0e354b93f19d4f97072071068a998d5d63bd89c1f1",
+      "case_id": "L15",
+      "index": 3,
+      "key": "local/1/L15",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "47e5d3100fef5c5a1e30342d3d55528046ef532cfbb2225fb18c458da7bc4428",
+      "case_id": "L17",
+      "index": 4,
+      "key": "local/1/L17",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "6c4e0c922b078751b29226d05b24e5c7f615705d187fb0f3cae4651b65b23293",
+      "case_id": "L18",
+      "index": 5,
+      "key": "local/1/L18",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "8184ccc8321f5c5822fc8cad2b5e3ce482b080e11d27ff219a662a229c06f047",
+      "case_id": "L19",
+      "index": 6,
+      "key": "local/1/L19",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "c852ca17d5cbbbfe80a93ea2160b025e72690fbffd364bc2400e565a62ae3632",
+      "case_id": "L20",
+      "index": 7,
+      "key": "local/1/L20",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "188d492ea1238d24660374b4bc544cc21a67643b3c0c3c8e31b03433478ba479",
+      "case_id": "L21",
+      "index": 8,
+      "key": "local/1/L21",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "1314be0d8c24cee699f802dec7cb520c4f1cbcfea4441799f6a9deaafbadff20",
+      "case_id": "L22",
+      "index": 9,
+      "key": "local/1/L22",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "eb827975cbec18189ffef2377b9b0ed69b4cfc1470b997c8f433863b1e736ade",
+      "case_id": "L23",
+      "index": 10,
+      "key": "local/1/L23",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "5f23454775864df5a4c232df38c58fae10579782e6e941d46e45680ea08ed51e",
+      "case_id": "L24",
+      "index": 11,
+      "key": "local/1/L24",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "83850d9913574c3474d721f4abb0d1e007ee613d9c9e1e5a56ecb397adbe693c",
+      "case_id": "L25",
+      "index": 12,
+      "key": "local/1/L25",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "38954593daac7b032907846827375fd7d681cd9711af841b2bd89d59275e173e",
+      "case_id": "L26",
+      "index": 13,
+      "key": "local/1/L26",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "98a0f4a8574464ec505860f93f09f2b684d82d1aaff7309b32d98ae485427fb3",
+      "case_id": "L27",
+      "index": 14,
+      "key": "local/1/L27",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "730990b04eba50e27722f096cc68e7460ed373d2d98605275bd37a88f3e8343d",
+      "case_id": "L28",
+      "index": 15,
+      "key": "local/1/L28",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "8e5936547c6d60fd125033c946ce656bff5d197b856a25a0df1a3e2d6d95b973",
+      "case_id": "L31",
+      "index": 16,
+      "key": "local/1/L31",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "1b1c615375a3be5e2a3caaaa1b3f125053c0b10275a7074b6d583d56241e490c",
+      "case_id": "L32",
+      "index": 17,
+      "key": "local/1/L32",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "101b3afba78dae916bca4bc59c6b351c75ed4a350719df7ae66d3ef82ef627fd",
+      "case_id": "L33",
+      "index": 18,
+      "key": "local/1/L33",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "2925968aeac9286102402cb13e5268d4f55d1fde3dbeab6eafd809e4b6859741",
+      "case_id": "L36",
+      "index": 19,
+      "key": "local/1/L36",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "e4a55842663839e610e529cb2abcd6717b9d36b590a981640531180d60d97a66",
+      "case_id": "L37",
+      "index": 20,
+      "key": "local/1/L37",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "7f7b15dcee700925e2d3e90b3a829fce7e53d2af1d6c4dc70c775f84b4d8eb4c",
+      "case_id": "L38",
+      "index": 21,
+      "key": "local/1/L38",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "f9a252697d9797f617dfdcd8d74aca9b4a306770f28166ddb9074c8da789fff0",
+      "case_id": "L39",
+      "index": 22,
+      "key": "local/1/L39",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "a6efbacb241cde2ba52030bf376a53cb0ef03a5c4861ba24b57f1ce7f8e6f86a",
+      "case_id": "L40",
+      "index": 23,
+      "key": "local/1/L40",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "a5f6667c1370ae1eb14f98fc6ab73d797c4ff0a856eda17957e7d023d9694040",
+      "case_id": "L41",
+      "index": 24,
+      "key": "local/1/L41",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "3a191453102dc423a3c9576f2477e63c17c0284025c1753d7504414a316c5473",
+      "case_id": "L42",
+      "index": 25,
+      "key": "local/1/L42",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "8b39069a42040236e3d260b8a1d6245d29734ea7c1a22109224f24049859e614",
+      "case_id": "L43",
+      "index": 26,
+      "key": "local/1/L43",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "8789672d5d581fc6e86bdf040778e1b0f833c041ab431bdb88e90fc1c182dace",
+      "case_id": "L44",
+      "index": 27,
+      "key": "local/1/L44",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "e91e992e336509faa0636eae63cd4041a17d4db39316c30c6545e1a68aa9e54c",
+      "case_id": "L45",
+      "index": 28,
+      "key": "local/1/L45",
+      "round": 1,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "18c6d0c0dd2cfb5dec0ca1e59a8ef0e467cd03966f9b5394899930484b47eaaa",
+      "case_id": "L12",
+      "index": 0,
+      "key": "local/2/L12",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "4db701ab3e8d5bc5ac96edfe509b5c41087178973308d12c76330b11587ed87f",
+      "case_id": "L13",
+      "index": 1,
+      "key": "local/2/L13",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "1c12b25bcddad072ed7af6a41ef6272d268b3b5d01f499dfd56adc88281816c7",
+      "case_id": "L14",
+      "index": 2,
+      "key": "local/2/L14",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "c54a52bb893cd05dd5f72f0e354b93f19d4f97072071068a998d5d63bd89c1f1",
+      "case_id": "L15",
+      "index": 3,
+      "key": "local/2/L15",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "47e5d3100fef5c5a1e30342d3d55528046ef532cfbb2225fb18c458da7bc4428",
+      "case_id": "L17",
+      "index": 4,
+      "key": "local/2/L17",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "6c4e0c922b078751b29226d05b24e5c7f615705d187fb0f3cae4651b65b23293",
+      "case_id": "L18",
+      "index": 5,
+      "key": "local/2/L18",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "8184ccc8321f5c5822fc8cad2b5e3ce482b080e11d27ff219a662a229c06f047",
+      "case_id": "L19",
+      "index": 6,
+      "key": "local/2/L19",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "c852ca17d5cbbbfe80a93ea2160b025e72690fbffd364bc2400e565a62ae3632",
+      "case_id": "L20",
+      "index": 7,
+      "key": "local/2/L20",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "188d492ea1238d24660374b4bc544cc21a67643b3c0c3c8e31b03433478ba479",
+      "case_id": "L21",
+      "index": 8,
+      "key": "local/2/L21",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "1314be0d8c24cee699f802dec7cb520c4f1cbcfea4441799f6a9deaafbadff20",
+      "case_id": "L22",
+      "index": 9,
+      "key": "local/2/L22",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "eb827975cbec18189ffef2377b9b0ed69b4cfc1470b997c8f433863b1e736ade",
+      "case_id": "L23",
+      "index": 10,
+      "key": "local/2/L23",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "5f23454775864df5a4c232df38c58fae10579782e6e941d46e45680ea08ed51e",
+      "case_id": "L24",
+      "index": 11,
+      "key": "local/2/L24",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "83850d9913574c3474d721f4abb0d1e007ee613d9c9e1e5a56ecb397adbe693c",
+      "case_id": "L25",
+      "index": 12,
+      "key": "local/2/L25",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "38954593daac7b032907846827375fd7d681cd9711af841b2bd89d59275e173e",
+      "case_id": "L26",
+      "index": 13,
+      "key": "local/2/L26",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "98a0f4a8574464ec505860f93f09f2b684d82d1aaff7309b32d98ae485427fb3",
+      "case_id": "L27",
+      "index": 14,
+      "key": "local/2/L27",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "730990b04eba50e27722f096cc68e7460ed373d2d98605275bd37a88f3e8343d",
+      "case_id": "L28",
+      "index": 15,
+      "key": "local/2/L28",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "8e5936547c6d60fd125033c946ce656bff5d197b856a25a0df1a3e2d6d95b973",
+      "case_id": "L31",
+      "index": 16,
+      "key": "local/2/L31",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "1b1c615375a3be5e2a3caaaa1b3f125053c0b10275a7074b6d583d56241e490c",
+      "case_id": "L32",
+      "index": 17,
+      "key": "local/2/L32",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "101b3afba78dae916bca4bc59c6b351c75ed4a350719df7ae66d3ef82ef627fd",
+      "case_id": "L33",
+      "index": 18,
+      "key": "local/2/L33",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "2925968aeac9286102402cb13e5268d4f55d1fde3dbeab6eafd809e4b6859741",
+      "case_id": "L36",
+      "index": 19,
+      "key": "local/2/L36",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "e4a55842663839e610e529cb2abcd6717b9d36b590a981640531180d60d97a66",
+      "case_id": "L37",
+      "index": 20,
+      "key": "local/2/L37",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "7f7b15dcee700925e2d3e90b3a829fce7e53d2af1d6c4dc70c775f84b4d8eb4c",
+      "case_id": "L38",
+      "index": 21,
+      "key": "local/2/L38",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "f9a252697d9797f617dfdcd8d74aca9b4a306770f28166ddb9074c8da789fff0",
+      "case_id": "L39",
+      "index": 22,
+      "key": "local/2/L39",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "a6efbacb241cde2ba52030bf376a53cb0ef03a5c4861ba24b57f1ce7f8e6f86a",
+      "case_id": "L40",
+      "index": 23,
+      "key": "local/2/L40",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "a5f6667c1370ae1eb14f98fc6ab73d797c4ff0a856eda17957e7d023d9694040",
+      "case_id": "L41",
+      "index": 24,
+      "key": "local/2/L41",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "3a191453102dc423a3c9576f2477e63c17c0284025c1753d7504414a316c5473",
+      "case_id": "L42",
+      "index": 25,
+      "key": "local/2/L42",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "8b39069a42040236e3d260b8a1d6245d29734ea7c1a22109224f24049859e614",
+      "case_id": "L43",
+      "index": 26,
+      "key": "local/2/L43",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "vision",
+        "dom_only"
+      ],
+      "case_fingerprint": "8789672d5d581fc6e86bdf040778e1b0f833c041ab431bdb88e90fc1c182dace",
+      "case_id": "L44",
+      "index": 27,
+      "key": "local/2/L44",
+      "round": 2,
+      "suite": "local"
+    },
+    {
+      "arms": [
+        "dom_only",
+        "vision"
+      ],
+      "case_fingerprint": "e91e992e336509faa0636eae63cd4041a17d4db39316c30c6545e1a68aa9e54c",
+      "case_id": "L45",
+      "index": 28,
+      "key": "local/2/L45",
+      "round": 2,
+      "suite": "local"
+    }
+  ],
+  "version": 1
+}
