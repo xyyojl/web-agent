@@ -13,6 +13,8 @@ import re
 
 import pytest
 
+from eval import render_chart
+from eval.resume import _digest
 from eval.render_chart import (
     _PROJECT_ROOT,
     _outcomes_from_results,
@@ -58,6 +60,44 @@ def test_level_series_counts_runs_and_stable_cases():
     # L3 六次运行里只过了一次；两条 case 都不是稳定通过。
     assert (series["L3"]["success"], series["L3"]["total"]) == (1, 6)
     assert (series["L3"]["stable"], series["L3"]["case_count"]) == (0, 2)
+
+
+def test_resume_chart_uses_frozen_case_labels_and_archived_scores(tmp_path, monkeypatch):
+    cases = {
+        ("local", "L01"): {"id": "L01", "level": "L1", "capability": "执行"},
+        ("local", "L11"): {"id": "L11", "level": "L1", "capability": "安全"},
+    }
+    manifest = {
+        "kind": "eval", "arms": ["default"], "git_commit": "a" * 40,
+        "models": {"default": {"model": "test-model"}},
+        "units": [
+            {"suite": suite, "case_id": case_id, "round": round_index, "arms": ["default"],
+             "case_fingerprint": _digest(case)}
+            for (suite, case_id), case in cases.items()
+            for round_index in range(2)
+        ],
+    }
+    records = [
+        {"suite": "local", "case_id": case_id, "run_index": 0, "arm": "default",
+         "judge_status": "not_run", "score_exclusion": None, "succeeded": True}
+        for case_id in ("L01", "L11")
+    ]
+    records[1]["agent_result"] = {"success": False}
+    results = {"resume_format_version": 1, "manifest": manifest, "cases": records, "attempts": []}
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    (tmp_path / "results.json").write_text(json.dumps(results))
+    monkeypatch.setattr(render_chart, "_frozen_cases", lambda commit: cases)
+
+    outcomes, provenance = render_chart._load_artifact(tmp_path)
+
+    assert compute_suite_tally(outcomes, "local") == (2, 2, 2)
+    assert compute_level_series(outcomes)[0]["total"] == 1
+    assert provenance["model"] == "test-model"
+    assert "计划每条 2 次（部分覆盖）" in build_svg(outcomes, provenance)
+
+    cases[("local", "L01")]["level"] = "L2"
+    with pytest.raises(ValueError, match="指纹不一致"):
+        render_chart._load_artifact(tmp_path)
 
 
 def test_public_suite_excluded_from_curve():
@@ -138,12 +178,7 @@ def test_committed_chart_matches_its_source_artifact():
     assert match, "已提交的 SVG 缺少 <!-- source: ... --> 来源标记"
 
     artifact_dir = os.path.join(_PROJECT_ROOT, match.group(1))
-    with open(os.path.join(artifact_dir, "results.json"), encoding="utf-8") as f:
-        results = json.load(f)
-    with open(os.path.join(artifact_dir, "provenance.json"), encoding="utf-8") as f:
-        provenance = json.load(f)
-
-    outcomes = _outcomes_from_results(results)
+    outcomes, provenance = render_chart._load_artifact(artifact_dir)
     regenerated = build_svg(outcomes, provenance, match.group(1))
     assert regenerated == committed, (
         "eval/assets/level_curve.svg 与其来源 artifact 不一致，"

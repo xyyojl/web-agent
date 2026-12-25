@@ -93,6 +93,20 @@ uv run python eval/run_ablation.py --suite local --experiment planning --cases L
 
 恢复归档的 `not_dispatched_slots` 单列被 robots.txt 禁止的槽位。这些槽位已结算跳过，排除在实际启动、成绩和完整消融对之外。稳定通过率沿用计分轮口径，另报完成所有计划轮数的用例数。逐次派发记录包含由快照或请求日志恢复的用量，用于复算窗口开销。只有请求日志前缀时，保留已知用量并把对应阶段计入 `unknown_runs`。
 
+全量评测和消融结算后，用归档生成 Markdown 汇总。用例标注从本地 Git 的冻结提交读取并按清单校验。当前目录可有后续代码改动。
+
+```bash
+uv run python eval/render_resume_summary.py --artifact-dir "$artifact_dir"
+```
+
+命令默认写入归档目录的 `summary.md`，用 `--out` 可指定其他位置。传入 `--points-file "$reconciliation_json"` 可补通用池积分。对账文件使用 `cumulative_settled_slots`（整数）、`cumulative_account_points`（建议用十进制字符串）、`results_fingerprint`，以及可选的 `experiment_id` 和 `by_suite`（`local` 和 `public`）。对账时从当次结算的 `results.json` 计算指纹，写入本地对账文件：
+
+```bash
+uv run python -c 'import json, sys; from pathlib import Path; from eval.resume import _digest; print(_digest(json.loads(Path(sys.argv[1]).read_bytes())))' "$artifact_dir/results.json"
+```
+
+同一批次续跑后，需要按新归档重新核对扣减再记录指纹。部分归档也可生成汇总，未结算槽位会单列。
+
 ### 历史耗时
 
 | 跑批 | 运行数 | agent 自身耗时 | 墙钟 | 均值 |

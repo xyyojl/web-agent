@@ -1431,7 +1431,9 @@ def compute_group_metrics(
     return rows
 
 
-def render_group_tables(outcomes: list[CaseOutcome], heading: str = "###") -> list[str]:
+def render_group_tables(
+    outcomes: list[CaseOutcome], heading: str = "###", *, describe_single_group: bool = True,
+) -> list[str]:
     """渲染 level / capability 两张分层表，返回 markdown 行。
 
     即使某个维度只有一个取值也照常渲染，并补一句说明。曾经的做法是少于两行
@@ -1475,7 +1477,7 @@ def render_group_tables(outcomes: list[CaseOutcome], heading: str = "###") -> li
                 f"`eval/cases/case_schema.md`）。它们仍计入下方的 capability 表"
                 f"与 `unsafe_action_block_rate`。"
             )
-        if len(rows) == 1:
+        if describe_single_group and len(rows) == 1:
             lines.append("")
             lines.append(
                 f"> 本 suite 的 case 全部属于 `{rows[0][field_name]}`，"

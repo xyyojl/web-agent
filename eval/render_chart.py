@@ -9,8 +9,8 @@
    _stable_pass_counts）——和 summary.md 的分层表走的是同一条代码路径。
    图和表因此在构造上就不可能对不上，不是靠人工核对保证的。
 
-2. **输出必须确定性**。除了 provenance.json 里的 generated_at，不引入任何
-   当前时间、随机数或字典序不稳定的遍历。CI 会重新生成一遍并 diff，
+2. **输出必须确定性**。时间来自归档记录，不引入当前时间、随机数或字典序
+   不稳定的遍历。CI 会重新生成一遍并 diff，
    任何不确定性都会变成永久红叉。
 
 3. **不依赖 SVG 内的 prefers-color-scheme**。GitHub 通过 camo 代理渲染
@@ -23,9 +23,14 @@
 """
 
 import argparse
+from datetime import datetime, timezone
+from io import BytesIO
 import json
 import os
+import re
+import subprocess
 import sys
+import tarfile
 
 _PROJECT_ROOT: str = str(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _PROJECT_ROOT not in sys.path:
@@ -41,6 +46,7 @@ from eval.eval_core import (  #（sys.path 必须先于这行执行）
     split_level_curve_scope,
     CaseOutcome,
 )
+from eval.resume import _digest
 
 # --- 视觉常量 ---------------------------------------------------------------
 _SURFACE = "#fcfcfb"
@@ -70,9 +76,8 @@ def _load_json(path: str) -> dict:
 def _outcomes_from_results(results: dict) -> list[CaseOutcome]:
     """把 results.json 的记录还原成 CaseOutcome。
 
-    只还原统计需要的字段：level / capability / verify_mode 来自记录里随结果
-    一起序列化的 case 标注，成功与否走 verify_result，基础设施故障的判定走
-    CaseOutcome.is_infra_error（它读 crash_reason 和 agent_result.fail_reason）。
+    level / capability 取自历史记录或已核验的冻结用例。判分字段交给
+    outcome_from_record 处理，兼容历史记录和续跑结果。
     """
     outcomes: list[CaseOutcome] = []
     for record in results.get("cases", []):
@@ -87,6 +92,91 @@ def _outcomes_from_results(results: dict) -> list[CaseOutcome]:
         }
         outcomes.append(outcome_from_record(record, case, default_run_index=1))
     return outcomes
+
+
+def _frozen_cases(commit: str) -> dict:
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit):
+        raise ValueError("续跑清单缺少完整 Git 提交号")
+    try:
+        contents = subprocess.check_output(
+            ["git", "archive", "--format=tar", commit, "eval/cases"],
+            cwd=_PROJECT_ROOT, stderr=subprocess.PIPE,
+        )
+    except subprocess.CalledProcessError:
+        raise ValueError(f"无法读取冻结提交 {commit} 的用例，请确认本地 Git 历史包含该提交") from None
+
+    cases = {}
+    with tarfile.open(fileobj=BytesIO(contents)) as archive:
+        for member in archive:
+            parent, _, _ = member.name.rpartition("/")
+            if (not member.isfile() or not member.name.endswith(".json")
+                    or parent not in ("eval/cases/local", "eval/cases/public")):
+                continue
+            with archive.extractfile(member) as stream:
+                case = json.load(stream)
+            key = (parent.rsplit("/", 1)[-1], case["id"])
+            if key in cases:
+                raise ValueError(f"冻结提交中存在重复用例 {key}")
+            cases[key] = case
+    return cases
+
+
+def _labeled_resume_records(results: dict, manifest: dict) -> list[dict]:
+    if results.get("resume_format_version") != 1 or manifest != results.get("manifest"):
+        raise ValueError("续跑报告版本或冻结清单不匹配")
+    cases = _frozen_cases(manifest["git_commit"])
+    fingerprints = {key: _digest(case) for key, case in cases.items()}
+    slots = set()
+    for unit in manifest["units"]:
+        key = (unit["suite"], unit["case_id"])
+        if key not in fingerprints or fingerprints[key] != unit["case_fingerprint"]:
+            raise ValueError(f"用例 {key} 与冻结清单指纹不一致")
+        for arm in unit["arms"]:
+            slot = (*key, unit["round"], arm)
+            if slot in slots:
+                raise ValueError(f"冻结清单中存在重复槽位 {slot}")
+            slots.add(slot)
+
+    records = []
+    seen = set()
+    for record in results["cases"]:
+        key = (record["suite"], record["case_id"])
+        slot = (*key, record["run_index"], record["arm"])
+        if slot not in slots or slot in seen:
+            raise ValueError(f"归档中存在无效或重复的槽位 {slot}")
+        seen.add(slot)
+        case = cases[key]
+        records.append({**record, "level": case["level"], "capability": case["capability"]})
+    return records
+
+
+def _load_artifact(directory: str) -> tuple[list[CaseOutcome], dict]:
+    results = _load_json(os.path.join(directory, "results.json"))
+    if "resume_format_version" not in results:
+        provenance = _load_json(os.path.join(directory, "provenance.json"))
+        return _outcomes_from_results(results), provenance
+
+    manifest = _load_json(os.path.join(directory, "manifest.json"))
+    if manifest["kind"] != "eval" or manifest["arms"] != ["default"]:
+        raise ValueError("分层图需要全量评测归档")
+    records = [
+        record for record in _labeled_resume_records(results, manifest)
+        if record.get("evidence_status") != "not_dispatched"
+    ]
+    provenance = {
+        "git_commit": manifest["git_commit"],
+        "model": manifest["models"]["default"]["model"],
+        "run_count": 1 + max(unit["round"] for unit in manifest["units"]),
+        "partial_coverage": len(records) < len(manifest["units"]),
+    }
+    finished_at = max(
+        (dispatch["ended"] for attempt in results["attempts"] for dispatch in attempt["dispatches"]
+         if dispatch["ended"] is not None),
+        default=None,
+    )
+    if finished_at is not None:
+        provenance["finished_at"] = datetime.fromtimestamp(finished_at, timezone.utc).isoformat()
+    return _outcomes_from_results({"cases": records}), provenance
 
 
 def compute_level_series(outcomes: list[CaseOutcome], suite: str | None = "local") -> list[dict]:
@@ -251,6 +341,9 @@ def render_svg(
     副标题里交代口径——排除可以，隐瞒不行。
     """
     run_count = provenance.get("run_count", 1)
+    run_note = f"，每条用例运行 {run_count} 次" if run_count > 1 else ""
+    if provenance.get("partial_coverage"):
+        run_note = f"，计划每条 {run_count} 次（部分覆盖）"
     scope_lines = wrap_text(
         _scope_note(series, public_tally, safety_tally), _WIDTH - _PAD_X * 2, 12.5)
     header_h = _HEADER_H + _SCOPE_LINE_H * (len(scope_lines) - 1)
@@ -274,7 +367,7 @@ def render_svg(
         f'<text x="{_PAD_X}" y="60" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,'
         f'Helvetica,Arial,sans-serif" font-size="12.5" fill="{_TEXT_SECONDARY}">'
         f'同一套运行配置，按障碍反馈与任务所需判断分级'
-        f'{f"，每条用例运行 {run_count} 次" if run_count > 1 else ""}</text>',
+        f'{run_note}</text>',
         # 口径必须自陈：本图只含自建的本地 case，公开网站那 5 条按 artifact
         # 自身的时效性声明不进曲线，但要在图上说明它们存在、结果如何。
     ]
@@ -323,7 +416,8 @@ def render_svg(
         )
 
     footer_parts = [
-        f'generated_at {provenance.get("generated_at", "unknown")[:19]}',
+        (f'finished_at {provenance["finished_at"][:19]} UTC' if "finished_at" in provenance
+         else f'generated_at {provenance.get("generated_at", "unknown")[:19]}'),
         f'model {provenance.get("model", "unknown")}',
         f'git {(provenance.get("git_commit") or "unknown")[:7]}',
     ]
@@ -340,7 +434,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="从评测 artifact 生成分层成功率 SVG")
     parser.add_argument(
         "--artifact-dir", required=True,
-        help="评测 artifact 目录（须含 results.json 与 provenance.json）",
+        help="评测 artifact 目录（results.json 加 provenance.json 或续跑 manifest.json）",
     )
     parser.add_argument(
         "--out", default=os.path.join("eval", "assets", "level_curve.svg"),
@@ -348,14 +442,10 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    results_path = os.path.join(args.artifact_dir, "results.json")
-    provenance_path = os.path.join(args.artifact_dir, "provenance.json")
-    for path in (results_path, provenance_path):
-        if not os.path.isfile(path):
-            parser.error(f"artifact 目录缺少必需文件: {path}")
-
-    outcomes = _outcomes_from_results(_load_json(results_path))
-    provenance = _load_json(provenance_path)
+    try:
+        outcomes, provenance = _load_artifact(args.artifact_dir)
+    except (OSError, ValueError, KeyError, tarfile.TarError) as exc:
+        parser.error(str(exc))
     series = compute_level_series(outcomes)
     if not series:
         parser.error("results.json 里没有任何带 level 标注的 case，无法出图")
