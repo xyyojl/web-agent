@@ -53,10 +53,10 @@ uv run python main.py \
 
 `AgentController` 编排「感知 → 规划 → 动作选择 → 执行 → 记录」循环，`Verifier` 在评测时独立验证任务结果。感知层提取默认最多 3000 字的可见文本，可通过 `WEBAGENT_OBS_TEXT_LIMIT` 调整。[架构设计](docs/arch-design.md)
 
-运行测试：
+在仓库根目录运行测试。`PYTHON_DOTENV_DISABLED=1` 让测试跳过本地 `.env`，避免模型等个人配置影响默认值断言。
 
 ```bash
-uv run pytest tests/ -q
+PYTHON_DOTENV_DISABLED=1 uv run --frozen python -m pytest tests/ -q
 ```
 
 ## License
